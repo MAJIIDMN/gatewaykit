@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from gatewaykit.config import CacheConfig
@@ -59,7 +59,7 @@ class ResponseCache:
         if self._store is not None:
             found = self._store.search(ns, self._embedder.embed(request.prompt_text()))
             if found and found[0] >= self.threshold:
-                return CacheHit("semantic", found[1], found[0])
+                return CacheHit("semantic", CachedAnswer(**found[1]), found[0])
         return None
 
     def store(self, tenant: str, request: ChatCompletionRequest, answer: CachedAnswer) -> None:
@@ -67,4 +67,4 @@ class ResponseCache:
         if self.config.exact:
             self._exact[_exact_key(ns, request)] = answer
         if self._store is not None:
-            self._store.add(ns, self._embedder.embed(request.prompt_text()), answer)
+            self._store.add(ns, self._embedder.embed(request.prompt_text()), asdict(answer))

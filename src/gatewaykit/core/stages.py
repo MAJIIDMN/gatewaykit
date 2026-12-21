@@ -40,11 +40,13 @@ class Embedder(Protocol):
 
 @runtime_checkable
 class VectorStore(Protocol):
-    def search(self, namespace: str, vector: list[float]) -> tuple[float, Any] | None:
+    def search(self, namespace: str, vector: list[float]) -> tuple[float, dict] | None:
         """Best (cosine score, payload) inside `namespace` only, or None when empty."""
         ...
 
-    def add(self, namespace: str, vector: list[float], payload: Any) -> None: ...
+    def add(self, namespace: str, vector: list[float], payload: dict) -> None:
+        """`payload` is JSON-serializable, so stores may keep it outside the process."""
+        ...
 
 
 @runtime_checkable

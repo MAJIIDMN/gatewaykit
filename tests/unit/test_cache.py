@@ -1,3 +1,6 @@
+import sys
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -69,3 +72,67 @@ def test_requested_model_is_part_of_the_namespace():
     cache = semantic_cache()
     cache.store("team-a", chat("hello", model="small"), answer("hi"))
     assert cache.lookup("team-a", chat("hello", model="large")) is None
+
+
+class FakeRedis:
+    """The four list commands the redis store uses, on a dict."""
+
+    def __init__(self):
+        self.lists, self.ttl = {}, {}
+
+    def rpush(self, key, value):
+        self.lists.setdefault(key, []).append(value)
+
+    def ltrim(self, key, start, end):
+        items = self.lists.get(key, [])
+        self.lists[key] = items[start:] if end == -1 else items[start : end + 1]
+
+    def lrange(self, key, start, end):
+        return list(self.lists.get(key, []))
+
+    def expire(self, key, seconds):
+        self.ttl[key] = seconds
+
+
+@pytest.fixture
+def fake_redis(monkeypatch):
+    client = FakeRedis()
+    urls = []
+
+    def from_url(url):
+        urls.append(url)
+        return client
+
+    monkeypatch.setitem(
+        sys.modules, "redis", SimpleNamespace(Redis=SimpleNamespace(from_url=from_url))
+    )
+    client.urls = urls
+    return client
+
+
+def test_redis_store_searches_one_namespace_caps_size_and_sets_ttl(fake_redis):
+    client = fake_redis
+    store = STORES.create({"impl": "redis", "max_entries": 2, "ttl_s": 60})
+    assert client.urls == ["redis://localhost:6379/0"]
+    store.add("t1", [1.0, 0.0], {"text": "x"})
+    assert store.search("t2", [1.0, 0.0]) is None
+    store.add("t1", [0.0, 1.0], {"text": "y"})
+    store.add("t1", [0.6, 0.8], {"text": "z"})
+    score, payload = store.search("t1", [1.0, 0.0])
+    assert payload == {"text": "z"} and score == pytest.approx(0.6), "oldest entry x was dropped"
+    assert list(client.ttl.values()) == [60]
+
+
+def test_redis_store_needs_the_extra_without_a_client(monkeypatch):
+    monkeypatch.setitem(sys.modules, "redis", None)
+    with pytest.raises(ValueError, match=r"gatewaykit\[redis\]"):
+        STORES.create({"impl": "redis"})
+
+
+def test_semantic_cache_works_over_the_redis_store(fake_redis):
+    store = {"impl": "redis"}
+    cache = ResponseCache(CacheConfig(exact=False, semantic={"threshold": 0.8, "store": store}))
+    cache.store("team-a", chat("What is the capital of France?"), answer("Paris"))
+    hit = cache.lookup("team-a", chat("what is the capital of france"))
+    assert hit.kind == "semantic" and hit.answer == answer("Paris")
+    assert cache.lookup("team-b", chat("what is the capital of france")) is None
