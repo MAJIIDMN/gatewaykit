@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from gatewaykit.core.schemas import ChatCompletionRequest, GatewayError
 from gatewaykit.gateway import Gateway
+from gatewaykit.metrics import CONTENT_TYPE
 
 
 def _bearer(request: Request) -> str | None:
@@ -61,9 +62,13 @@ def create_app(gateway: Gateway) -> FastAPI:
     async def usage(request: Request) -> dict:
         return gateway.usage(_bearer(request))
 
+    @app.get("/metrics")
+    async def metrics() -> PlainTextResponse:
+        text = gateway.metrics.render(gateway.breaker_states())
+        return PlainTextResponse(text, media_type=CONTENT_TYPE)
+
     @app.get("/healthz")
     async def healthz() -> dict:
-        breakers = {name: b.state.value for name, b in gateway.caller.breakers.items()}
-        return {"status": "ok", "config": gateway.config.name, "breakers": breakers}
+        return {"status": "ok", "config": gateway.config.name, "breakers": gateway.breaker_states()}
 
     return app

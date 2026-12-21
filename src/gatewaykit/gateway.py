@@ -29,6 +29,7 @@ from gatewaykit.core.schemas import (
 )
 from gatewaykit.core.stages import UsageLedger
 from gatewaykit.limits import Limiter, Tenant
+from gatewaykit.metrics import Metrics
 from gatewaykit.resilience import AllTargetsFailed, ResilientCaller, StreamOutcome
 
 T = TypeVar("T")
@@ -95,6 +96,10 @@ class Gateway:
         ledger = self.usage_sink if isinstance(self.usage_sink, UsageLedger) else None
         self.limiter = Limiter(config.limits, clock, ledger)
         self.cache = ResponseCache(config.cache)
+        self.metrics = Metrics()
+
+    def breaker_states(self) -> dict[str, str]:
+        return {name: b.state.value for name, b in self.caller.breakers.items()}
 
     def model_names(self) -> list[str]:
         names = list(self.config.models)
@@ -157,6 +162,7 @@ class Gateway:
             record.status, record.error = 500, "internal_error"
         record.latency_ms = (time.perf_counter() - started) * 1000
         self.usage_sink.write(record)
+        self.metrics.observe(record)
 
     def _admit(
         self, request: ChatCompletionRequest, tenant: Tenant, record: UsageRecord
