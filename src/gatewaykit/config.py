@@ -103,6 +103,9 @@ class GatewayConfig(_Strict):
     models: dict[str, ModelRoute] = Field(min_length=1)
     router_alias: str = Field("auto", description="Requested model name that triggers the router.")
     router: StageSpec | None = None
+    redactor: StageSpec | None = Field(
+        None, description="Masks personal data in prompts before cache, logs and upstreams."
+    )
     resilience: ResilienceConfig = ResilienceConfig()
     cache: CacheConfig = CacheConfig()
     limits: LimitsConfig = LimitsConfig()

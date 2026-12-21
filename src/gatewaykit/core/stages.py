@@ -61,3 +61,10 @@ class UsageLedger(UsageSink, Protocol):
     def totals(self, tenant: str) -> Any:
         """`UsageTotals` for one tenant."""
         ...
+
+
+@runtime_checkable
+class Redactor(Protocol):
+    def redact(self, text: str) -> str:
+        """Return `text` with personal data replaced by placeholders."""
+        ...

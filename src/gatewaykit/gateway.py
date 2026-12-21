@@ -15,7 +15,7 @@ from typing import Any, TypeVar
 from gatewaykit.accounting import request_cost
 from gatewaykit.cache.response_cache import CachedAnswer, CacheHit, ResponseCache
 from gatewaykit.config import GatewayConfig, Target
-from gatewaykit.core.registry import PROVIDERS, ROUTERS, USAGE_SINKS
+from gatewaykit.core.registry import PROVIDERS, REDACTORS, ROUTERS, USAGE_SINKS
 from gatewaykit.core.schemas import (
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -100,6 +100,7 @@ class Gateway:
             if unknown:
                 raise ValueError(f"router points at unknown models: {sorted(unknown)}")
         self.caller = ResilientCaller(self.providers, config.resilience, clock, sleep, rng)
+        self.redactor = REDACTORS.create(config.redactor) if config.redactor else None
         self.usage_sink = USAGE_SINKS.create(config.usage)
         ledger = self.usage_sink if isinstance(self.usage_sink, UsageLedger) else None
         self.limiter = Limiter(config.limits, clock, ledger)
@@ -143,6 +144,33 @@ class Gateway:
             "budget_usd": budget,
             "spent_usd": tenant.spent_usd,
         }
+
+    def _redact(self, request: ChatCompletionRequest) -> ChatCompletionRequest:
+        if self.redactor is None:
+            return request
+        messages = []
+        for m in request.messages:
+            if isinstance(m.content, str):
+                content = self.redactor.redact(m.content)
+            elif isinstance(m.content, list):
+                content = [
+                    {**part, "text": self.redactor.redact(part["text"])} if "text" in part else part
+                    for part in m.content
+                ]
+            else:
+                content = m.content
+            messages.append(m.model_copy(update={"content": content}))
+        return request.model_copy(update={"messages": messages})
+
+    def _begin(
+        self, request: ChatCompletionRequest, api_key: str | None
+    ) -> tuple[ChatCompletionRequest, Tenant, UsageRecord]:
+        tenant = self.limiter.authenticate(api_key)
+        redacted = self._redact(request)
+        record = self._new_record(redacted, tenant)
+        if redacted.messages != request.messages:
+            record.extra["redacted"] = True
+        return redacted, tenant, record
 
     def _new_record(self, request: ChatCompletionRequest, tenant: Tenant) -> UsageRecord:
         return UsageRecord(
@@ -191,8 +219,7 @@ class Gateway:
 
     async def handle(self, request: ChatCompletionRequest, api_key: str | None) -> GatewayResult:
         started = time.perf_counter()
-        tenant = self.limiter.authenticate(api_key)
-        record = self._new_record(request, tenant)
+        request, tenant, record = self._begin(request, api_key)
         try:
             result = await self._handle(request, tenant, record)
         except Exception as e:
@@ -222,8 +249,7 @@ class Gateway:
     async def stream(self, request: ChatCompletionRequest, api_key: str | None) -> GatewayStream:
         """Open the stream: errors up to the first upstream delta raise, so the API answers JSON."""
         started = time.perf_counter()
-        tenant = self.limiter.authenticate(api_key)
-        record = self._new_record(request, tenant)
+        request, tenant, record = self._begin(request, api_key)
         try:
             model, hit = self._admit(request, tenant, record)
             if hit is None:

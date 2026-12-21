@@ -77,6 +77,7 @@ ROUTERS: Registry = Registry("router")
 EMBEDDERS: Registry = Registry("embedder")
 STORES: Registry = Registry("store")
 USAGE_SINKS: Registry = Registry("usage_sink")
+REDACTORS: Registry = Registry("redactor")
 
 REGISTRIES: dict[str, Registry] = {
     "provider": PROVIDERS,
@@ -84,4 +85,5 @@ REGISTRIES: dict[str, Registry] = {
     "embedder": EMBEDDERS,
     "store": STORES,
     "usage_sink": USAGE_SINKS,
+    "redactor": REDACTORS,
 }
