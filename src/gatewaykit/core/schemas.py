@@ -83,6 +83,16 @@ class ProviderResult:
     finish_reason: str = "stop"
 
 
+@dataclass
+class StreamDelta:
+    """One streamed piece of an answer. The last delta may carry the finish reason and usage."""
+
+    text: str
+    finish_reason: str | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+
+
 class ProviderError(Exception):
     """Upstream failure. `retryable` decides whether resilience retries or falls back."""
 

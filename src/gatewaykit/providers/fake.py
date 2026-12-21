@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import random
+import re
+from collections.abc import AsyncIterator
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,8 +16,11 @@ from gatewaykit.core.schemas import (
     ChatCompletionRequest,
     ProviderError,
     ProviderResult,
+    StreamDelta,
     estimate_tokens,
 )
+
+_WORD_WITH_SPACE = re.compile(r"\S+\s*")
 
 
 class FakeParams(BaseModel):
@@ -30,6 +35,9 @@ class FakeParams(BaseModel):
     failure_rate: float = Field(0.0, ge=0, le=1)
     always_fail: bool = False
     latency_ms: float = Field(0.0, ge=0)
+    fail_after_chunks: int | None = Field(
+        None, ge=0, description="Streaming only: raise after this many chunks were sent."
+    )
     seed: int = 0
 
 
@@ -52,6 +60,22 @@ class FakeProvider:
         prompt = request.prompt_text()
         text = self._answer(request, model, prompt)
         return ProviderResult(text, estimate_tokens(prompt), estimate_tokens(text))
+
+    async def stream(
+        self, request: ChatCompletionRequest, model: str
+    ) -> AsyncIterator[StreamDelta]:
+        """The `complete` answer, one word per chunk."""
+        result = await self.complete(request, model)
+        words = _WORD_WITH_SPACE.findall(result.text) or [""]
+        for i, word in enumerate(words):
+            if self.params.fail_after_chunks is not None and i >= self.params.fail_after_chunks:
+                raise ProviderError(f"fake provider for {model} dropped the stream", status=502)
+            if i < len(words) - 1:
+                yield StreamDelta(word)
+            else:
+                yield StreamDelta(
+                    word, result.finish_reason, result.prompt_tokens, result.completion_tokens
+                )
 
     def _answer(self, request: ChatCompletionRequest, model: str, prompt: str) -> str:
         p = self.params

@@ -100,3 +100,59 @@ def test_openai_compat_requires_key_env_when_named(monkeypatch):
         PROVIDERS.create(
             {"impl": "openai_compat", "base_url": "http://x", "api_key_env": "GK_MISSING"}
         )
+
+
+async def collect(stream):
+    return [delta async for delta in stream]
+
+
+def test_fake_streams_words_and_can_fail_mid_stream():
+    fixed = PROVIDERS.create({"impl": "fake", "text": "one two three"})
+    deltas = run(collect(fixed.stream(chat("abcdefgh"), "m")))
+    assert "".join(d.text for d in deltas) == "one two three" and len(deltas) == 3
+    assert (deltas[-1].finish_reason, deltas[-1].completion_tokens) == ("stop", 4)
+    broken = PROVIDERS.create({"impl": "fake", "text": "one two three", "fail_after_chunks": 2})
+    seen = []
+
+    async def consume():
+        async for d in broken.stream(chat("x"), "m"):
+            seen.append(d.text)
+
+    with pytest.raises(ProviderError):
+        run(consume())
+    assert seen == ["one ", "two "]
+
+
+def sse(*events) -> bytes:
+    return "".join(
+        f"data: {e if isinstance(e, str) else json.dumps(e)}\n\n" for e in events
+    ).encode()
+
+
+def test_openai_compat_streams_sse_and_reads_final_usage():
+    seen = {}
+
+    def handler(request):
+        seen["body"] = json.loads(request.content)
+        body = sse(
+            {"choices": [{"delta": {"role": "assistant"}, "finish_reason": None}]},
+            {"choices": [{"delta": {"content": "Hel"}, "finish_reason": None}]},
+            {"choices": [{"delta": {"content": "lo"}, "finish_reason": "stop"}]},
+            {"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 2}},
+            "[DONE]",
+        )
+        return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+    deltas = run(collect(upstream(handler).stream(chat("hello"), "gpt-test")))
+    assert "".join(d.text for d in deltas) == "Hello"
+    assert seen["body"]["stream"] is True and seen["body"]["model"] == "gpt-test"
+    assert seen["body"]["stream_options"] == {"include_usage": True}
+    last = deltas[-1]
+    assert (last.finish_reason, last.prompt_tokens, last.completion_tokens) == ("stop", 9, 2)
+
+
+def test_openai_compat_stream_errors_before_first_chunk():
+    provider = upstream(lambda r: httpx.Response(503, json={"error": {"message": "busy"}}))
+    with pytest.raises(ProviderError) as e:
+        run(collect(provider.stream(chat("x"), "m")))
+    assert e.value.retryable

@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import random
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import TypeVar
 
 from gatewaykit.config import ResilienceConfig, Target
-from gatewaykit.core.schemas import ChatCompletionRequest, ProviderError, ProviderResult
-from gatewaykit.core.stages import Provider
+from gatewaykit.core.schemas import (
+    ChatCompletionRequest,
+    ProviderError,
+    ProviderResult,
+    StreamDelta,
+)
+from gatewaykit.core.stages import Provider, StreamingProvider
 
 Clock = Callable[[], float]
 Sleep = Callable[[float], Awaitable[None]]
@@ -84,6 +90,10 @@ class Attempt:
     skipped: bool = False
 
 
+def _fell_back(target: Target, attempts: list[Attempt]) -> bool:
+    return any(a.provider != target.provider or a.model != target.model for a in attempts)
+
+
 @dataclass
 class CallOutcome:
     result: ProviderResult
@@ -92,10 +102,7 @@ class CallOutcome:
 
     @property
     def fallback_used(self) -> bool:
-        return any(
-            a.provider != self.target.provider or a.model != self.target.model
-            for a in self.attempts
-        )
+        return _fell_back(self.target, self.attempts)
 
 
 def _as_provider_error(exc: Exception, model: str) -> ProviderError:
@@ -111,6 +118,35 @@ class AllTargetsFailed(ProviderError):
     def __init__(self, message: str, attempts: list[Attempt], status: int):
         super().__init__(message, status=status, retryable=False)
         self.attempts = attempts
+
+
+@dataclass
+class StreamOutcome:
+    """An upstream stream that already produced its first delta; later failures cannot fall back."""
+
+    target: Target
+    deltas: AsyncIterator[StreamDelta]
+    attempts: list[Attempt] = field(default_factory=list)
+
+    @property
+    def fallback_used(self) -> bool:
+        return _fell_back(self.target, self.attempts)
+
+
+async def _as_stream(
+    provider: Provider, request: ChatCompletionRequest, model: str
+) -> AsyncIterator[StreamDelta]:
+    if isinstance(provider, StreamingProvider):
+        async for delta in provider.stream(request, model):
+            yield delta
+        return
+    result = await provider.complete(request, model)
+    yield StreamDelta(
+        result.text, result.finish_reason, result.prompt_tokens, result.completion_tokens
+    )
+
+
+T = TypeVar("T")
 
 
 class ResilientCaller:
@@ -132,6 +168,51 @@ class ResilientCaller:
         }
 
     async def call(self, request: ChatCompletionRequest, targets: list[Target]) -> CallOutcome:
+        async def complete(provider: Provider, target: Target) -> ProviderResult:
+            return await provider.complete(request, target.model)
+
+        result, target, attempts = await self._run(targets, complete)
+        return CallOutcome(result, target, attempts)
+
+    async def open_stream(
+        self, request: ChatCompletionRequest, targets: list[Target]
+    ) -> StreamOutcome:
+        """Retry and fall back until one target sends its first delta, then commit to it."""
+
+        async def first_delta(
+            provider: Provider, target: Target
+        ) -> tuple[StreamDelta, AsyncIterator[StreamDelta]]:
+            deltas = _as_stream(provider, request, target.model)
+            try:
+                head = await anext(deltas, StreamDelta("", finish_reason="stop"))
+            except BaseException:
+                await deltas.aclose()
+                raise
+            return head, deltas
+
+        (head, rest), target, attempts = await self._run(targets, first_delta)
+        return StreamOutcome(target, self._continue(target, head, rest), attempts)
+
+    async def _continue(
+        self, target: Target, head: StreamDelta, rest: AsyncIterator[StreamDelta]
+    ) -> AsyncIterator[StreamDelta]:
+        yield head
+        try:
+            while True:
+                try:
+                    delta = await asyncio.wait_for(anext(rest), self.config.timeout_s)
+                except StopAsyncIteration:
+                    return
+                yield delta
+        except Exception as e:
+            self.breakers[target.provider].record_failure()
+            raise _as_provider_error(e, target.model) from e
+        finally:
+            await rest.aclose()
+
+    async def _run(
+        self, targets: list[Target], op: Callable[[Provider, Target], Awaitable[T]]
+    ) -> tuple[T, Target, list[Attempt]]:
         attempts: list[Attempt] = []
         last_status = 503
         for target in targets:
@@ -144,9 +225,7 @@ class ResilientCaller:
                     )
                     break
                 try:
-                    result = await asyncio.wait_for(
-                        provider.complete(request, target.model), self.config.timeout_s
-                    )
+                    result = await asyncio.wait_for(op(provider, target), self.config.timeout_s)
                 except Exception as e:
                     error = _as_provider_error(e, target.model)
                     attempts.append(Attempt(target.provider, target.model, False, str(error)))
@@ -168,7 +247,7 @@ class ResilientCaller:
                     continue
                 breaker.record_success()
                 attempts.append(Attempt(target.provider, target.model, True))
-                return CallOutcome(result, target, attempts)
+                return result, target, attempts
         tried = ", ".join(f"{a.provider}/{a.model}: {a.error}" for a in attempts if not a.ok)
         status = last_status if 400 <= last_status < 500 and last_status not in (408, 429) else 503
         raise AllTargetsFailed(f"all upstream targets failed ({tried})", attempts, status)

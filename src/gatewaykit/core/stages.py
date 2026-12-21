@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Any, Protocol, runtime_checkable
 
-from gatewaykit.core.schemas import ChatCompletionRequest, ProviderResult, UsageRecord
+from gatewaykit.core.schemas import ChatCompletionRequest, ProviderResult, StreamDelta, UsageRecord
 
 
 @runtime_checkable
 class Provider(Protocol):
     async def complete(self, request: ChatCompletionRequest, model: str) -> ProviderResult:
         """Call the upstream `model`. Raise `ProviderError` on failure."""
+        ...
+
+
+@runtime_checkable
+class StreamingProvider(Provider, Protocol):
+    """Optional. Providers without `stream` are streamed as one chunk from `complete`."""
+
+    def stream(self, request: ChatCompletionRequest, model: str) -> AsyncIterator[StreamDelta]:
+        """Yield the answer in pieces. Raise `ProviderError` before the first one to allow fallback."""
         ...
 
 

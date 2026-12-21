@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -119,14 +121,12 @@ def test_auth_errors(headers, status, code):
     assert r.status_code == status and r.json()["error"]["code"] == code
 
 
-def test_unknown_model_bad_body_and_stream():
+def test_unknown_model_and_bad_body():
     c = client()
     r = post(c, "hi", model="gpt-9")
     assert r.status_code == 404 and r.json()["error"]["code"] == "model_not_found"
     r = c.post("/v1/chat/completions", json={"model": "auto"}, headers=A)
     assert r.status_code == 400 and "messages" in r.json()["error"]["message"]
-    r = post(c, "hi", stream=True)
-    assert r.status_code == 400 and r.json()["error"]["code"] == "unsupported"
 
 
 def test_rate_limit_returns_429_with_retry_after():
@@ -205,3 +205,81 @@ def test_unexpected_error_is_logged_as_500():
 def test_non_bearer_authorization_is_rejected():
     r = post(client(), "hi", headers={"Authorization": "Basic demo-a"})
     assert r.status_code == 401
+
+
+def stream_events(r) -> list:
+    events = []
+    for line in r.text.splitlines():
+        if line.startswith("data: "):
+            payload = line[len("data: ") :]
+            events.append(payload if payload == "[DONE]" else json.loads(payload))
+    return events
+
+
+def streamed_text(events) -> str:
+    return "".join(
+        e["choices"][0]["delta"].get("content") or ""
+        for e in events
+        if isinstance(e, dict) and e.get("choices")
+    )
+
+
+def test_stream_sends_openai_chunks_and_logs_usage():
+    c = client()
+    r = post(c, "hi", stream=True)
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+    events = stream_events(r)
+    assert events[-1] == "[DONE]"
+    assert all(e["object"] == "chat.completion.chunk" for e in events[:-1])
+    assert events[0]["choices"][0]["delta"]["role"] == "assistant"
+    assert streamed_text(events) == "cheap answer"
+    assert events[-2]["choices"][0]["finish_reason"] == "stop"
+    rec = records(c)[0]
+    assert (rec.status, rec.provider, rec.completion_tokens) == (200, "cheap", 3)
+    assert rec.cost_usd > 0
+
+
+def test_stream_include_usage_adds_a_usage_chunk():
+    events = stream_events(
+        post(client(), "hi", stream=True, stream_options={"include_usage": True})
+    )
+    usage_chunk = events[-2]
+    assert usage_chunk["choices"] == [] and usage_chunk["usage"]["completion_tokens"] == 3
+
+
+def test_stream_falls_back_before_the_first_chunk():
+    cfg = config()
+    cfg.providers["cheap"].__pydantic_extra__["always_fail"] = True
+    c = client(cfg)
+    r = post(c, "hi", stream=True)
+    assert r.headers["x-gatewaykit-fallback"] == "true"
+    assert streamed_text(stream_events(r)) == "backup answer"
+
+
+def test_stream_failing_after_the_first_chunk_does_not_fall_back():
+    cfg = config()
+    cfg.providers["cheap"].__pydantic_extra__["fail_after_chunks"] = 1
+    c = client(cfg)
+    r = post(c, "hi", stream=True)
+    events = stream_events(r)
+    assert streamed_text(events) == "cheap ", "only the chunk sent before the failure"
+    assert events[-1]["error"]["code"] == "stream_interrupted"
+    assert "[DONE]" not in events
+    rec = records(c)[0]
+    assert (rec.status, rec.error, rec.fallback_used) == (502, "stream_interrupted", False)
+
+
+def test_stream_answers_are_cached():
+    c = client()
+    first = streamed_text(stream_events(post(c, "What is the capital of France?", stream=True)))
+    r = post(c, "What is the capital of France?", stream=True)
+    assert r.headers["x-gatewaykit-cache"] == "exact"
+    assert streamed_text(stream_events(r)) == first
+    assert post(c, "What is the capital of France?").headers["x-gatewaykit-cache"] == "exact"
+
+
+def test_stream_errors_before_the_first_byte_are_json():
+    c = client()
+    post(c, "one", headers=B)
+    r = post(c, "two", headers=B, stream=True)
+    assert r.status_code == 429 and r.json()["error"]["code"] == "rate_limit_exceeded"

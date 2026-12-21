@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from gatewaykit.core.schemas import ChatCompletionRequest, GatewayError
 from gatewaykit.gateway import Gateway
@@ -37,8 +37,15 @@ def create_app(gateway: Gateway) -> FastAPI:
         )
         return JSONResponse(err.body(), status_code=400)
 
-    @app.post("/v1/chat/completions")
-    async def chat_completions(body: ChatCompletionRequest, request: Request) -> JSONResponse:
+    @app.post("/v1/chat/completions", response_model=None)
+    async def chat_completions(
+        body: ChatCompletionRequest, request: Request
+    ) -> JSONResponse | StreamingResponse:
+        if body.stream:
+            stream = await gateway.stream(body, _bearer(request))
+            return StreamingResponse(
+                stream.events, media_type="text/event-stream", headers=stream.headers()
+            )
         result = await gateway.handle(body, _bearer(request))
         return JSONResponse(result.response.model_dump(), headers=result.headers())
 

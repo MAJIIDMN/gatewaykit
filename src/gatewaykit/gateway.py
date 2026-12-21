@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 
 from gatewaykit.accounting import request_cost
 from gatewaykit.cache.response_cache import CachedAnswer, CacheHit, ResponseCache
-from gatewaykit.config import GatewayConfig
+from gatewaykit.config import GatewayConfig, Target
 from gatewaykit.core.registry import PROVIDERS, ROUTERS, USAGE_SINKS
 from gatewaykit.core.schemas import (
     ChatCompletionRequest,
@@ -20,12 +21,25 @@ from gatewaykit.core.schemas import (
     ChatMessage,
     Choice,
     GatewayError,
+    ProviderResult,
+    StreamDelta,
     Usage,
     UsageRecord,
     estimate_tokens,
 )
 from gatewaykit.limits import Limiter, Tenant
-from gatewaykit.resilience import AllTargetsFailed, ResilientCaller
+from gatewaykit.resilience import AllTargetsFailed, ResilientCaller, StreamOutcome
+
+T = TypeVar("T")
+
+
+def _headers(record: UsageRecord) -> dict[str, str]:
+    return {
+        "x-gatewaykit-model": record.model or "",
+        "x-gatewaykit-provider": record.provider or "",
+        "x-gatewaykit-cache": record.cache,
+        "x-gatewaykit-fallback": str(record.fallback_used).lower(),
+    }
 
 
 @dataclass
@@ -35,14 +49,22 @@ class GatewayResult:
     cache_hit: CacheHit | None = None
 
     def headers(self) -> dict[str, str]:
-        r = self.record
-        return {
-            "x-gatewaykit-model": r.model or "",
-            "x-gatewaykit-provider": r.provider or "",
-            "x-gatewaykit-cache": r.cache,
-            "x-gatewaykit-fallback": str(r.fallback_used).lower(),
-            "x-gatewaykit-cost-usd": f"{r.cost_usd:.8f}",
-        }
+        return {**_headers(self.record), "x-gatewaykit-cost-usd": f"{self.record.cost_usd:.8f}"}
+
+
+@dataclass
+class GatewayStream:
+    """Server-sent events for one streamed answer. Cost is only known once the stream ends."""
+
+    record: UsageRecord
+    events: AsyncIterator[str]
+
+    def headers(self) -> dict[str, str]:
+        return _headers(self.record)
+
+
+def _sse(payload: dict[str, Any] | str) -> str:
+    return f"data: {payload if isinstance(payload, str) else json.dumps(payload)}\n\n"
 
 
 class Gateway:
@@ -88,10 +110,8 @@ class Gateway:
             code="model_not_found",
         )
 
-    async def handle(self, request: ChatCompletionRequest, api_key: str | None) -> GatewayResult:
-        started = time.perf_counter()
-        tenant = self.limiter.authenticate(api_key)
-        record = UsageRecord(
+    def _new_record(self, request: ChatCompletionRequest, tenant: Tenant) -> UsageRecord:
+        return UsageRecord(
             request_id=f"req-{uuid.uuid4().hex[:16]}",
             ts=time.time(),
             tenant=tenant.name,
@@ -108,45 +128,85 @@ class Gateway:
             attempts=0,
             status=200,
         )
-        try:
-            result = await self._handle(request, tenant, record)
-        except GatewayError as e:
-            record.status, record.error = e.status, e.code or e.type
-            raise
-        except Exception:
-            record.status, record.error = 500, "internal_error"
-            raise
-        finally:
-            record.latency_ms = (time.perf_counter() - started) * 1000
-            self.usage.write(record)
-        return result
 
-    async def _handle(
+    def _finish(self, record: UsageRecord, started: float, error: Exception | None = None) -> None:
+        if isinstance(error, GatewayError):
+            record.status, record.error = error.status, error.code or error.type
+        elif error is not None:
+            record.status, record.error = 500, "internal_error"
+        record.latency_ms = (time.perf_counter() - started) * 1000
+        self.usage.write(record)
+
+    def _admit(
         self, request: ChatCompletionRequest, tenant: Tenant, record: UsageRecord
-    ) -> GatewayResult:
-        if request.stream:
-            raise GatewayError(
-                400,
-                "stream=true is not supported yet.",
-                type="invalid_request_error",
-                code="unsupported",
-            )
+    ) -> tuple[str, CacheHit | None]:
+        """Resolve the model, apply limits and look up the cache; nothing upstream yet."""
         model = self._resolve_model(request)
         record.model = model
         self.limiter.admit(tenant, record.prompt_tokens)
-
         hit = self.cache.lookup(tenant.name, request) if self.cache.enabled else None
         if hit is not None:
             record.cache = hit.kind
             record.model = hit.answer.model
             record.completion_tokens = hit.answer.completion_tokens
             record.extra["cache_score"] = round(hit.score, 4)
+        return model, hit
+
+    async def handle(self, request: ChatCompletionRequest, api_key: str | None) -> GatewayResult:
+        started = time.perf_counter()
+        tenant = self.limiter.authenticate(api_key)
+        record = self._new_record(request, tenant)
+        try:
+            result = await self._handle(request, tenant, record)
+        except Exception as e:
+            self._finish(record, started, e)
+            raise
+        self._finish(record, started)
+        return result
+
+    async def _handle(
+        self, request: ChatCompletionRequest, tenant: Tenant, record: UsageRecord
+    ) -> GatewayResult:
+        model, hit = self._admit(request, tenant, record)
+        if hit is not None:
             return GatewayResult(
                 self._response(hit.answer.model, hit.answer.text, record), record, hit
             )
+        targets = self.config.models[model].targets
+        outcome = await self._upstream(self.caller.call(request, targets), record)
+        result = outcome.result
+        record.fallback_used = outcome.fallback_used
+        record.attempts = len(outcome.attempts)
+        self._settle(request, tenant, record, model, outcome.target, result)
+        return GatewayResult(
+            self._response(model, result.text, record, result.finish_reason), record
+        )
 
+    async def stream(self, request: ChatCompletionRequest, api_key: str | None) -> GatewayStream:
+        """Open the stream: errors up to the first upstream delta raise, so the API answers JSON."""
+        started = time.perf_counter()
+        tenant = self.limiter.authenticate(api_key)
+        record = self._new_record(request, tenant)
         try:
-            outcome = await self.caller.call(request, self.config.models[model].targets)
+            model, hit = self._admit(request, tenant, record)
+            if hit is None:
+                targets = self.config.models[model].targets
+                outcome = await self._upstream(self.caller.open_stream(request, targets), record)
+                record.provider = outcome.target.provider
+                record.fallback_used = outcome.fallback_used
+                record.attempts = len(outcome.attempts)
+        except Exception as e:
+            self._finish(record, started, e)
+            raise
+        if hit is not None:
+            events = self._cached_events(request, record, hit, started)
+        else:
+            events = self._upstream_events(request, tenant, record, model, outcome, started)
+        return GatewayStream(record, events)
+
+    async def _upstream(self, call: Awaitable[T], record: UsageRecord) -> T:
+        try:
+            return await call
         except AllTargetsFailed as e:
             record.attempts = len(e.attempts)
             raise GatewayError(
@@ -156,23 +216,26 @@ class Gateway:
                 code="upstream_failed",
             ) from e
 
-        result = outcome.result
-        cost = request_cost(
-            self.config.pricing,
-            outcome.target.model,
-            result.prompt_tokens,
-            result.completion_tokens,
-        )
-        record.provider = outcome.target.provider
-        record.upstream_model = outcome.target.model
-        record.prompt_tokens = result.prompt_tokens
-        record.completion_tokens = result.completion_tokens
+    def _settle(
+        self,
+        request: ChatCompletionRequest,
+        tenant: Tenant,
+        record: UsageRecord,
+        model: str,
+        target: Target,
+        result: ProviderResult,
+    ) -> None:
+        """Book cost and tokens of a finished upstream answer, then cache it."""
+        prompt_tokens, completion_tokens = result.prompt_tokens, result.completion_tokens
+        cost = request_cost(self.config.pricing, target.model, prompt_tokens, completion_tokens)
+        record.provider = target.provider
+        record.upstream_model = target.model
+        record.prompt_tokens = prompt_tokens
+        record.completion_tokens = completion_tokens
         record.cost_usd = cost or 0.0
-        record.fallback_used = outcome.fallback_used
-        record.attempts = len(outcome.attempts)
         if cost is None:
             record.extra["unpriced"] = True
-        self.limiter.charge(tenant, result.completion_tokens, record.cost_usd)
+        self.limiter.charge(tenant, completion_tokens, record.cost_usd)
         if self.cache.enabled:
             self.cache.store(
                 tenant.name,
@@ -181,14 +244,90 @@ class Gateway:
                     text=result.text,
                     model=model,
                     prompt=request.prompt_text(),
-                    prompt_tokens=result.prompt_tokens,
-                    completion_tokens=result.completion_tokens,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
                     meta=dict(request.metadata or {}),
                 ),
             )
-        return GatewayResult(
-            self._response(model, result.text, record, result.finish_reason), record
-        )
+
+    def _chunk(self, record: UsageRecord, model: str, **fields: Any) -> dict[str, Any]:
+        return {
+            "id": f"chatcmpl-{record.request_id[4:]}",
+            "object": "chat.completion.chunk",
+            "created": int(record.ts),
+            "model": model,
+            **fields,
+        }
+
+    def _delta(
+        self, record: UsageRecord, model: str, delta: dict[str, Any], finish: str | None = None
+    ) -> str:
+        choice = {"index": 0, "delta": delta, "finish_reason": finish}
+        return _sse(self._chunk(record, model, choices=[choice]))
+
+    def _closing(self, request: ChatCompletionRequest, record: UsageRecord, model: str):
+        options = (request.model_extra or {}).get("stream_options") or {}
+        if options.get("include_usage"):
+            usage = Usage(
+                prompt_tokens=record.prompt_tokens,
+                completion_tokens=record.completion_tokens,
+                total_tokens=record.prompt_tokens + record.completion_tokens,
+            )
+            yield _sse(self._chunk(record, model, choices=[], usage=usage.model_dump()))
+        yield _sse("[DONE]")
+
+    async def _cached_events(
+        self, request: ChatCompletionRequest, record: UsageRecord, hit: CacheHit, started: float
+    ) -> AsyncIterator[str]:
+        model = hit.answer.model
+        try:
+            yield self._delta(record, model, {"role": "assistant", "content": hit.answer.text})
+            yield self._delta(record, model, {}, "stop")
+            for event in self._closing(request, record, model):
+                yield event
+        finally:
+            self._finish(record, started)
+
+    async def _upstream_events(
+        self,
+        request: ChatCompletionRequest,
+        tenant: Tenant,
+        record: UsageRecord,
+        model: str,
+        outcome: StreamOutcome,
+        started: float,
+    ) -> AsyncIterator[str]:
+        parts: list[str] = []
+        last = StreamDelta("")
+        done = False
+        try:
+            yield self._delta(record, model, {"role": "assistant", "content": ""})
+            async for delta in outcome.deltas:
+                parts.append(delta.text)
+                last = delta
+                if delta.text:
+                    yield self._delta(record, model, {"content": delta.text})
+            text = "".join(parts)
+            result = ProviderResult(
+                text,
+                last.prompt_tokens or record.prompt_tokens,
+                last.completion_tokens or estimate_tokens(text),
+            )
+            self._settle(request, tenant, record, model, outcome.target, result)
+            yield self._delta(record, model, {}, last.finish_reason or "stop")
+            for event in self._closing(request, record, model):
+                yield event
+            done = True
+        except Exception as e:
+            # Headers are sent, so a mid-stream failure can only end the stream with an error event.
+            record.status, record.error = 502, "stream_interrupted"
+            error = GatewayError(502, str(e), type="upstream_error", code="stream_interrupted")
+            yield _sse(error.body())
+            done = True
+        finally:
+            if not done:
+                record.status, record.error = 499, "client_disconnected"
+            self._finish(record, started)
 
     @staticmethod
     def _response(
