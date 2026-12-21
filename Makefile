@@ -3,10 +3,12 @@ unexport PYTHONPATH
 # --no-sync: keep what `make setup` installed.
 RUN := uv run --no-sync
 CONFIG ?= configs/toy.yaml
+TRAFFIC ?= evals/traffic/toy.jsonl
+DOWN ?= cheap
 
 PORT ?= 8000
 
-.PHONY: setup hooks test lint format serve stages clean
+.PHONY: setup hooks test lint format traffic eval chaos serve stages clean
 
 setup:            ## core + dev tools; enough for tests and the offline demo
 	uv sync
@@ -24,6 +26,15 @@ lint:
 format:
 	$(RUN) ruff check --fix src tests scripts
 	$(RUN) ruff format src tests scripts
+
+traffic:          ## regenerate the toy traffic file (fixed seed)
+	$(RUN) python scripts/make_traffic.py --out $(TRAFFIC)
+
+eval:             ## replay TRAFFIC: always-strong vs router vs router+cache, plus a cache-threshold sweep
+	$(RUN) gatewaykit replay $(TRAFFIC) -c configs/strong_only.yaml -c configs/router_nocache.yaml -c $(CONFIG)
+
+chaos:            ## replay TRAFFIC with provider $(DOWN) failing every call
+	$(RUN) gatewaykit chaos $(TRAFFIC) -c $(CONFIG) --down $(DOWN)
 
 serve:            ## OpenAI-compatible API on 127.0.0.1:$(PORT)
 	$(RUN) gatewaykit serve -c $(CONFIG) --port $(PORT)

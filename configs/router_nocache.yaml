@@ -1,0 +1,4 @@
+extends: toy.yaml
+name: router_nocache
+description: The toy rules router without any cache, to separate routing savings from cache savings.
+cache: {exact: false, semantic: null}

@@ -25,3 +25,5 @@ jobs:
           uv run --no-sync ruff format --check src tests scripts
       - name: Test
         run: uv run --no-sync pytest
+      - name: Offline replay and chaos (toy traffic, fake providers, no API key)
+        run: make eval chaos

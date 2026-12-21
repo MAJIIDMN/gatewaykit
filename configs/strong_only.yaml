@@ -1,0 +1,5 @@
+extends: toy.yaml
+name: strong_only
+description: Baseline for the replay. Every request goes to the strong model; no cache.
+router: {impl: static, model: large}
+cache: {exact: false, semantic: null}
