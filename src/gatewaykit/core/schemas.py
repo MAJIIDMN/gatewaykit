@@ -95,12 +95,21 @@ class ProviderError(Exception):
 class GatewayError(Exception):
     """Error returned to the client in the OpenAI error format."""
 
-    def __init__(self, status: int, message: str, *, type: str, code: str | None = None):
+    def __init__(
+        self,
+        status: int,
+        message: str,
+        *,
+        type: str,
+        code: str | None = None,
+        headers: dict[str, str] | None = None,
+    ):
         super().__init__(message)
         self.status = status
         self.message = message
         self.type = type
         self.code = code
+        self.headers = headers or {}
 
     def body(self) -> dict[str, Any]:
         return {
