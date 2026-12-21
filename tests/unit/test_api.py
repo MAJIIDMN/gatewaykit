@@ -1,0 +1,190 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from gatewaykit.api import create_app
+from gatewaykit.config import GatewayConfig, load_config
+from gatewaykit.core.registry import StageSpec
+from gatewaykit.gateway import Gateway
+
+A = {"Authorization": "Bearer demo-a"}
+B = {"Authorization": "Bearer demo-b"}
+
+
+def config(**changes) -> GatewayConfig:
+    base = {
+        "name": "test",
+        "providers": {
+            "cheap": {"impl": "fake", "text": "cheap answer"},
+            "strong": {"impl": "fake", "text": "strong answer"},
+            "backup": {"impl": "fake", "text": "backup answer"},
+        },
+        "models": {
+            "small": {
+                "targets": [
+                    {"provider": "cheap", "model": "c-1"},
+                    {"provider": "backup", "model": "b-1"},
+                ]
+            },
+            "large": {
+                "targets": [
+                    {"provider": "strong", "model": "s-1"},
+                    {"provider": "backup", "model": "b-1"},
+                ]
+            },
+        },
+        "router": {"impl": "rules", "cheap": "small", "strong": "large", "max_cheap_chars": 40},
+        "resilience": {"max_retries": 1, "backoff_base_s": 0},
+        "cache": {"exact": True, "semantic": {"threshold": 0.9}},
+        "limits": {
+            "keys": [
+                {"tenant": "team-a", "key": "demo-a"},
+                {"tenant": "team-b", "key": "demo-b", "requests_per_min": 1},
+                {"tenant": "team-c", "key": "demo-c", "budget_usd": 0.00002},
+            ]
+        },
+        "pricing": {
+            "as_of": "2026-12-21",
+            "models": {
+                "c-1": {"input_per_mtok": 1, "output_per_mtok": 1},
+                "s-1": {"input_per_mtok": 10, "output_per_mtok": 10},
+                "b-1": {"input_per_mtok": 2, "output_per_mtok": 2},
+            },
+        },
+        "usage": {"impl": "memory"},
+    }
+    base.update(changes)
+    return GatewayConfig.model_validate(base)
+
+
+def client(cfg=None) -> TestClient:
+    return TestClient(create_app(Gateway(cfg or config())))
+
+
+def post(c, text, headers=A, model="auto", **extra):
+    return c.post(
+        "/v1/chat/completions",
+        json={"model": model, "messages": [{"role": "user", "content": text}], **extra},
+        headers=headers,
+    )
+
+
+def records(c):
+    return c.app.state.gateway.usage.records
+
+
+def test_chat_completion_openai_shape_and_headers():
+    c = client()
+    r = post(c, "hi")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["object"] == "chat.completion" and body["model"] == "small"
+    assert body["choices"][0]["message"] == {"role": "assistant", "content": "cheap answer"}
+    assert (
+        body["usage"]["total_tokens"]
+        == body["usage"]["prompt_tokens"] + body["usage"]["completion_tokens"]
+    )
+    assert (
+        r.headers["x-gatewaykit-provider"] == "cheap" and r.headers["x-gatewaykit-cache"] == "miss"
+    )
+    rec = records(c)[0]
+    assert (rec.tenant, rec.upstream_model, rec.status) == (
+        "team-a",
+        "c-1",
+        200,
+    ) and rec.cost_usd > 0
+
+
+def test_router_sends_long_prompts_to_strong_and_explicit_model_bypasses_router():
+    c = client()
+    assert post(c, "x" * 60).json()["model"] == "large"
+    assert (
+        post(c, "short", model="large").json()["choices"][0]["message"]["content"]
+        == "strong answer"
+    )
+
+
+def test_models_and_healthz():
+    c = client()
+    assert [m["id"] for m in c.get("/v1/models").json()["data"]] == ["auto", "small", "large"]
+    health = c.get("/healthz").json()
+    assert health["status"] == "ok" and health["breakers"]["cheap"] == "closed"
+
+
+@pytest.mark.parametrize(
+    ("headers", "status", "code"),
+    [({}, 401, "invalid_api_key"), ({"Authorization": "Bearer wrong"}, 401, "invalid_api_key")],
+)
+def test_auth_errors(headers, status, code):
+    r = post(client(), "hi", headers=headers)
+    assert r.status_code == status and r.json()["error"]["code"] == code
+
+
+def test_unknown_model_bad_body_and_stream():
+    c = client()
+    r = post(c, "hi", model="gpt-9")
+    assert r.status_code == 404 and r.json()["error"]["code"] == "model_not_found"
+    r = c.post("/v1/chat/completions", json={"model": "auto"}, headers=A)
+    assert r.status_code == 400 and "messages" in r.json()["error"]["message"]
+    r = post(c, "hi", stream=True)
+    assert r.status_code == 400 and r.json()["error"]["code"] == "unsupported"
+
+
+def test_rate_limit_returns_429_with_retry_after():
+    c = client()
+    assert post(c, "one", headers=B).status_code == 200
+    r = post(c, "two", headers=B)
+    assert r.status_code == 429 and r.headers["retry-after"] == "60"
+    assert r.json()["error"]["type"] == "rate_limit_exceeded"
+
+
+def test_budget_exhaustion_returns_402():
+    c = client()
+    headers = {"Authorization": "Bearer demo-c"}
+    statuses = [post(c, f"question number {i}", headers=headers).status_code for i in range(20)]
+    assert 200 in statuses and statuses[-1] == 402
+    assert statuses.index(402) == len(statuses) - statuses[::-1].count(402), (
+        "402 sticks once reached"
+    )
+    assert records(c)[-1].error == "budget_exceeded"
+
+
+def test_fallback_when_primary_is_down():
+    cfg = config()
+    cfg.providers["cheap"].__pydantic_extra__["always_fail"] = True
+    c = client(cfg)
+    r = post(c, "hi")
+    assert r.status_code == 200 and r.json()["choices"][0]["message"]["content"] == "backup answer"
+    assert r.headers["x-gatewaykit-fallback"] == "true"
+    assert records(c)[0].attempts == 3, "two tries on cheap, one on backup"
+
+
+def test_all_providers_down_returns_503():
+    cfg = config()
+    for name in ("cheap", "backup"):
+        cfg.providers[name].__pydantic_extra__["always_fail"] = True
+    r = post(client(cfg), "hi")
+    assert r.status_code == 503 and r.json()["error"]["type"] == "service_unavailable"
+
+
+def test_cache_hits_are_free_and_tenant_isolated():
+    c = client()
+    post(c, "What is the capital of France?")
+    r = post(c, "What is the capital of France?")
+    assert (
+        r.headers["x-gatewaykit-cache"] == "exact"
+        and float(r.headers["x-gatewaykit-cost-usd"]) == 0
+    )
+    r = post(c, "what is the capital of france")
+    assert r.headers["x-gatewaykit-cache"] == "semantic"
+    r = post(c, "What is the capital of France?", headers=B)
+    assert r.headers["x-gatewaykit-cache"] == "miss", "team-b must not see team-a's answer"
+
+
+def test_toy_config_serves_offline():
+    cfg = load_config("configs/toy.yaml")
+    cfg.usage = StageSpec(impl="memory")
+    c = TestClient(create_app(Gateway(cfg)))
+    r = post(
+        c, "Why is the sky blue? Explain.", headers={"Authorization": "Bearer demo-key-team-a"}
+    )
+    assert r.status_code == 200 and r.json()["model"] == "large"

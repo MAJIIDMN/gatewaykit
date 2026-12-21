@@ -1,0 +1,48 @@
+name: toy
+description: >
+  Three offline fake providers (cheap, strong, backup) behind one OpenAI-compatible endpoint.
+  `auto` routes by prompt length and keywords; each model falls back to the backup provider.
+
+providers:
+  cheap: {impl: fake, mode: oracle, solve_rate: {easy: 0.95, hard: 0.40}, seed: 1}
+  strong: {impl: fake, mode: oracle, solve_rate: {easy: 0.98, hard: 0.92}, seed: 2}
+  backup: {impl: fake, mode: oracle, solve_rate: {easy: 0.90, hard: 0.60}, seed: 3}
+
+models:
+  small:
+    targets:
+      - {provider: cheap, model: cheap-mini}
+      - {provider: backup, model: backup-medium}
+  large:
+    targets:
+      - {provider: strong, model: strong-pro}
+      - {provider: backup, model: backup-medium}
+
+router_alias: auto
+router:
+  impl: rules
+  cheap: small
+  strong: large
+  max_cheap_chars: 160
+  strong_keywords: [prove, explain, why, compare, derive, design, debug, analyze, trade-offs]
+
+resilience:
+  max_retries: 2
+  backoff_base_s: 0.05
+  backoff_max_s: 1.0
+  timeout_s: 10
+  breaker: {failure_threshold: 5, recovery_s: 30}
+
+cache:
+  exact: true
+  semantic: {threshold: 0.9}
+
+limits:
+  require_key: true
+  keys:
+    - {tenant: team-a, key: demo-key-team-a, requests_per_min: 600, tokens_per_min: 200000}
+    - {tenant: team-b, key: demo-key-team-b, requests_per_min: 600, tokens_per_min: 200000}
+    - {tenant: team-c, key: demo-key-team-c, requests_per_min: 600, budget_usd: 0.002}
+
+pricing: configs/pricing.yaml
+usage: {impl: jsonl, path: runs/toy/usage.jsonl}

@@ -47,3 +47,5 @@ ignore = ["E501", "B008"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+# Starlette nudges towards httpx2; the TestClient still works with httpx.
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]

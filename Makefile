@@ -4,7 +4,9 @@ unexport PYTHONPATH
 RUN := uv run --no-sync
 CONFIG ?= configs/toy.yaml
 
-.PHONY: setup hooks test lint format stages clean
+PORT ?= 8000
+
+.PHONY: setup hooks test lint format serve stages clean
 
 setup:            ## core + dev tools; enough for tests and the offline demo
 	uv sync
@@ -22,6 +24,9 @@ lint:
 format:
 	$(RUN) ruff check --fix src tests scripts
 	$(RUN) ruff format src tests scripts
+
+serve:            ## OpenAI-compatible API on 127.0.0.1:$(PORT)
+	$(RUN) gatewaykit serve -c $(CONFIG) --port $(PORT)
 
 stages:
 	$(RUN) gatewaykit stages

@@ -1,0 +1,8 @@
+# Illustrative prices for the fake toy models, in USD per million tokens.
+# For real providers copy the current numbers from their pricing pages and update as_of.
+as_of: "2026-12-21"
+currency: USD
+models:
+  cheap-mini: {input_per_mtok: 0.15, output_per_mtok: 0.60}
+  backup-medium: {input_per_mtok: 1.00, output_per_mtok: 4.00}
+  strong-pro: {input_per_mtok: 5.00, output_per_mtok: 15.00}
