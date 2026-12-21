@@ -1,4 +1,4 @@
-"""Markdown tables for replay, cache-threshold sweep and chaos results."""
+"""Markdown tables for replay, cache-threshold sweep, chaos and router results."""
 
 from __future__ import annotations
 
@@ -84,4 +84,27 @@ def chaos_table(results: list[tuple[str, dict[str, Any], int]]) -> str:
         "scenario", "availability", "answered", "failed", "fallbacks",
         "attempts per call", "breaker transitions", "quality proxy", "cost",
     ]  # fmt: skip
+    return _table(header, rows)
+
+
+def router_table(results: list[tuple[str, dict[str, Any]]]) -> str:
+    rows = [
+        [
+            name,
+            str(m["n"]),
+            _pct(m["accuracy"]),
+            _pct(m["precision"]),
+            _pct(m["recall"]),
+            _pct(m["strong_share"]),
+        ]
+        for name, m in results
+    ]
+    header = [
+        "split",
+        "requests",
+        "accuracy",
+        "strong precision",
+        "strong recall",
+        "sent to strong",
+    ]
     return _table(header, rows)

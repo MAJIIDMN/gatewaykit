@@ -8,7 +8,7 @@ DOWN ?= cheap
 
 PORT ?= 8000
 
-.PHONY: setup hooks test lint format traffic eval chaos serve stages clean
+.PHONY: setup hooks test lint format traffic eval chaos router serve stages clean
 
 setup:            ## core + dev tools; enough for tests and the offline demo
 	uv sync
@@ -35,6 +35,10 @@ eval:             ## replay TRAFFIC: always-strong vs router vs router+cache, pl
 
 chaos:            ## replay TRAFFIC with provider $(DOWN) failing every call
 	$(RUN) gatewaykit chaos $(TRAFFIC) -c $(CONFIG) --down $(DOWN)
+
+router:           ## train the classifier router on TRAFFIC, score it on held-out groups
+	$(RUN) gatewaykit router train $(TRAFFIC)
+	$(RUN) gatewaykit router eval $(TRAFFIC)
 
 serve:            ## OpenAI-compatible API on 127.0.0.1:$(PORT)
 	$(RUN) gatewaykit serve -c $(CONFIG) --port $(PORT)

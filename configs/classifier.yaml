@@ -1,0 +1,8 @@
+extends: toy.yaml
+name: classifier
+description: The toy gateway with the classifier router. Train its model first with `make router`.
+router:
+  impl: classifier
+  path: runs/router/classifier.json
+  cheap: small
+  strong: large

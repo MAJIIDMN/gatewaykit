@@ -11,6 +11,8 @@ import typer
 from gatewaykit.core.registry import REGISTRIES
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
+router_app = typer.Typer(no_args_is_help=True, help="Train and evaluate the classifier router.")
+app.add_typer(router_app, name="router")
 
 ConfigOpt = Annotated[Path, typer.Option("--config", "-c", help="Gateway config YAML.")]
 TrafficArg = Annotated[Path, typer.Argument(help="Labelled traffic JSONL.")]
@@ -129,3 +131,53 @@ def chaos(
         data["scenarios"][name] = {**summary, "breaker_transitions": transitions}
     text = f"## Chaos: {cfg.name} on {traffic}\n\n" + report.chaos_table(results)
     _write_report(out_dir, text, data)
+
+
+DataArg = Annotated[Path, typer.Argument(help="Labelled JSONL with `messages` and a label field.")]
+
+
+@router_app.command("train")
+def router_train(
+    data: DataArg,
+    out: Annotated[Path, typer.Option(help="Model file to write.")] = Path(
+        "runs/router/classifier.json"
+    ),
+    label_field: Annotated[str, typer.Option(help="Field holding the label.")] = "difficulty",
+    positive: Annotated[str, typer.Option(help="Label value that should go to `strong`.")] = "hard",
+    test_share: Annotated[float, typer.Option(help="Share of groups held out for testing.")] = 0.3,
+    seed: Annotated[int, typer.Option(help="Seed of the group split.")] = 0,
+) -> None:
+    """Train on the train split of DATA and report accuracy on the held-out groups."""
+    from gatewaykit import report
+    from gatewaykit.classifier import evaluate, split_by_group, train
+    from gatewaykit.replay import load_traffic
+
+    train_part, test_part = split_by_group(load_traffic(data), test_share, seed)
+    if not test_part:
+        raise typer.BadParameter("the split left no test lines; raise --test-share")
+    meta = {"data": str(data), "test_share": test_share, "seed": seed}
+    model = train(train_part, label_field=label_field, positive=positive, meta=meta)
+    model.save(out)
+    metrics = evaluate(model, test_part)
+    typer.echo(report.router_table([("test", metrics)]), nl=False)
+    typer.echo(f"test accuracy {metrics['accuracy']:.3f} on {metrics['n']} held-out requests")
+    typer.echo(f"wrote {out} (trained on {len(train_part)} requests)")
+
+
+@router_app.command("eval")
+def router_eval(
+    data: DataArg,
+    model: Annotated[Path, typer.Option(help="Model file from `router train`.")] = Path(
+        "runs/router/classifier.json"
+    ),
+    threshold: Annotated[float, typer.Option(help="P(strong) at or above which -> strong.")] = 0.5,
+) -> None:
+    """Score MODEL on the held-out groups of DATA (the same split `router train` used)."""
+    from gatewaykit import report
+    from gatewaykit.classifier import LogisticModel, evaluate, split_by_group
+    from gatewaykit.replay import load_traffic
+
+    loaded = LogisticModel.load(model)
+    meta = loaded.meta
+    _, test_part = split_by_group(load_traffic(data), meta["test_share"], meta["seed"])
+    typer.echo(report.router_table([("test", evaluate(loaded, test_part, threshold))]), nl=False)
