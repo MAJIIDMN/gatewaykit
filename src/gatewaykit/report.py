@@ -6,7 +6,7 @@ from typing import Any
 
 
 def _pct(x: float | None) -> str:
-    return "—" if x is None else f"{100 * x:.1f}%"
+    return "n/a" if x is None else f"{100 * x:.1f}%"
 
 
 def _table(header: list[str], rows: list[list[str]]) -> str:
@@ -19,7 +19,7 @@ def replay_table(results: list[tuple[str, dict[str, Any]]]) -> str:
     base_cost = results[0][1]["cost_usd"] if results else 0.0
     rows = []
     for name, s in results:
-        vs = f"{100 * (s['cost_usd'] / base_cost - 1):+.1f}%" if base_cost else "—"
+        vs = f"{100 * (s['cost_usd'] / base_cost - 1):+.1f}%" if base_cost else "n/a"
         rows.append(
             [
                 name,
