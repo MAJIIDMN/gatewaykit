@@ -91,9 +91,10 @@ class Gateway:
             if unknown:
                 raise ValueError(f"router points at unknown models: {sorted(unknown)}")
         self.caller = ResilientCaller(self.providers, config.resilience, clock, sleep, rng)
-        self.limiter = Limiter(config.limits, clock)
-        self.cache = ResponseCache(config.cache)
         self.usage_sink = USAGE_SINKS.create(config.usage)
+        ledger = self.usage_sink if isinstance(self.usage_sink, UsageLedger) else None
+        self.limiter = Limiter(config.limits, clock, ledger)
+        self.cache = ResponseCache(config.cache)
 
     def model_names(self) -> list[str]:
         names = list(self.config.models)

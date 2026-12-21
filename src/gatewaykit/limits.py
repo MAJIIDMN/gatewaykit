@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from gatewaykit.config import KeyConfig, LimitsConfig
 from gatewaykit.core.schemas import GatewayError
+from gatewaykit.core.stages import UsageLedger
 
 Clock = Callable[[], float]
 
@@ -59,7 +60,12 @@ def _rate_limited(message: str, wait_s: float) -> GatewayError:
 
 
 class Limiter:
-    def __init__(self, config: LimitsConfig, clock: Clock):
+    """`ledger`, when given, restores each tenant's spend so budgets hold across restarts.
+
+    Rate-limit buckets start full after a restart; they cover a minute, so persisting them buys little.
+    """
+
+    def __init__(self, config: LimitsConfig, clock: Clock, ledger: UsageLedger | None = None):
         self.config = config
         self._by_key: dict[str, Tenant] = {}
         for key_cfg in config.keys:
@@ -75,6 +81,7 @@ class Limiter:
                 tokens=TokenBucket(key_cfg.tokens_per_min, clock)
                 if key_cfg.tokens_per_min
                 else None,
+                spent_usd=ledger.totals(key_cfg.tenant).cost_usd if ledger else 0.0,
             )
         self._anonymous = Tenant("anonymous", None)
 

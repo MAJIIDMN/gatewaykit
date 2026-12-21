@@ -307,3 +307,15 @@ def test_usage_endpoint_shows_budget_and_needs_a_readable_sink():
     assert body["budget_usd"] == 0.00002 and body["spent_usd"] == body["cost_usd"] > 0
     r = client(config(usage={"impl": "none"})).get("/v1/usage", headers=A)
     assert r.status_code == 501 and r.json()["error"]["code"] == "usage_unavailable"
+
+
+def test_budget_spend_survives_a_restart_with_a_persistent_sink(tmp_path):
+    cfg = config(usage={"impl": "sqlite", "path": str(tmp_path / "usage.sqlite")})
+    headers = {"Authorization": "Bearer demo-c"}
+    first = client(cfg)
+    statuses = [post(first, f"question number {i}", headers=headers).status_code for i in range(20)]
+    assert statuses[-1] == 402
+    restarted = client(cfg)
+    assert post(restarted, "a brand new question", headers=headers).status_code == 402
+    spent = restarted.get("/v1/usage", headers=headers).json()["spent_usd"]
+    assert spent >= 0.00002
