@@ -18,6 +18,7 @@ dependencies = [
 [project.optional-dependencies]
 postgres = ["psycopg[binary]>=3.2"]
 redis = ["redis>=5.0"]
+embeddings = ["sentence-transformers>=3.0"]
 
 [project.urls]
 Repository = "https://github.com/MAJIIDMN/gatewaykit"

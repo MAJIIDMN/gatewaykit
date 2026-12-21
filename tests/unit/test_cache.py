@@ -1,3 +1,4 @@
+import importlib.util
 import sys
 from types import SimpleNamespace
 
@@ -136,3 +137,23 @@ def test_semantic_cache_works_over_the_redis_store(fake_redis):
     hit = cache.lookup("team-a", chat("what is the capital of france"))
     assert hit.kind == "semantic" and hit.answer == answer("Paris")
     assert cache.lookup("team-b", chat("what is the capital of france")) is None
+
+
+def test_sentence_transformers_embedder_needs_the_extra(monkeypatch):
+    monkeypatch.setitem(sys.modules, "sentence_transformers", None)
+    with pytest.raises(ValueError, match=r"gatewaykit\[embeddings\]"):
+        EMBEDDERS.create({"impl": "sentence_transformers"})
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("sentence_transformers") is None,
+    reason="needs the embeddings extra (sentence-transformers and torch)",
+)
+def test_sentence_transformers_embedder_scores_paraphrases_higher():
+    emb = EMBEDDERS.create({"impl": "sentence_transformers"})
+    a, b, c = (
+        np.array(emb.embed(t))
+        for t in ("How do I reset my password?", "I forgot my login password", "Capital of Peru?")
+    )
+    assert np.linalg.norm(a) == pytest.approx(1.0, abs=1e-4)
+    assert a @ b > a @ c

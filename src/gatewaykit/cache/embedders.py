@@ -48,3 +48,37 @@ class HashingEmbedder:
 def hashing(params: HashingParams, **_) -> HashingEmbedder:
     """Signed feature hashing of words + char n-grams (stdlib + numpy, no model download)."""
     return HashingEmbedder(params)
+
+
+class SentenceTransformersParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model: str = Field(
+        "sentence-transformers/all-MiniLM-L6-v2", description="Hugging Face model id."
+    )
+    device: str | None = Field(None, description="e.g. cpu or cuda; None lets the library pick.")
+
+
+class SentenceTransformersEmbedder:
+    """Dense sentence embeddings: paraphrases match by meaning, not shared words."""
+
+    def __init__(self, params: SentenceTransformersParams, model: object):
+        self.params = params
+        self._model = model
+
+    def embed(self, text: str) -> list[float]:
+        return self._model.encode(text, normalize_embeddings=True).tolist()
+
+
+@EMBEDDERS.register("sentence_transformers", SentenceTransformersParams)
+def sentence_transformers(params: SentenceTransformersParams, **_) -> SentenceTransformersEmbedder:
+    """sentence-transformers model, downloaded on first use (extra: gatewaykit[embeddings])."""
+    try:
+        from sentence_transformers import SentenceTransformer
+    except ImportError as e:
+        raise ValueError(
+            "the sentence_transformers embedder needs: pip install 'gatewaykit[embeddings]'"
+        ) from e
+    return SentenceTransformersEmbedder(
+        params, SentenceTransformer(params.model, device=params.device)
+    )
