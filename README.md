@@ -112,7 +112,7 @@ make test
 ```
 
 ```text
-70 passed in 0.71s
+73 passed in 1.58s
 ```
 
 Replay the toy traffic and the provider-outage test:
