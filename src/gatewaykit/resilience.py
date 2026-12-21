@@ -1,0 +1,169 @@
+"""Retries with full-jitter backoff, a circuit breaker per provider, and an ordered fallback chain."""
+
+from __future__ import annotations
+
+import asyncio
+import random
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+from gatewaykit.config import ResilienceConfig, Target
+from gatewaykit.core.schemas import ChatCompletionRequest, ProviderError, ProviderResult
+from gatewaykit.core.stages import Provider
+
+Clock = Callable[[], float]
+Sleep = Callable[[float], Awaitable[None]]
+
+
+class BreakerState(StrEnum):
+    CLOSED = "closed"
+    OPEN = "open"
+    HALF_OPEN = "half_open"
+
+
+class CircuitBreaker:
+    """Opens after `failure_threshold` consecutive failures; after `recovery_s` lets one probe through."""
+
+    def __init__(self, failure_threshold: int, recovery_s: float, clock: Clock):
+        self.failure_threshold = failure_threshold
+        self.recovery_s = recovery_s
+        self._clock = clock
+        self._state = BreakerState.CLOSED
+        self._failures = 0
+        self._opened_at = 0.0
+        self._probe_in_flight = False
+        self.transitions: list[tuple[BreakerState, BreakerState]] = []
+
+    @property
+    def state(self) -> BreakerState:
+        if self._state is BreakerState.OPEN and self._clock() - self._opened_at >= self.recovery_s:
+            self._move(BreakerState.HALF_OPEN)
+        return self._state
+
+    def allow(self) -> bool:
+        state = self.state
+        if state is BreakerState.CLOSED:
+            return True
+        if state is BreakerState.HALF_OPEN and not self._probe_in_flight:
+            self._probe_in_flight = True
+            return True
+        return False
+
+    def record_success(self) -> None:
+        self._failures = 0
+        self._probe_in_flight = False
+        if self._state is not BreakerState.CLOSED:
+            self._move(BreakerState.CLOSED)
+
+    def record_failure(self) -> None:
+        self._probe_in_flight = False
+        self._failures += 1
+        if self._state is BreakerState.HALF_OPEN or (
+            self._state is BreakerState.CLOSED and self._failures >= self.failure_threshold
+        ):
+            self._opened_at = self._clock()
+            self._move(BreakerState.OPEN)
+
+    def _move(self, new: BreakerState) -> None:
+        self.transitions.append((self._state, new))
+        self._state = new
+
+
+def backoff_delay(retry: int, base_s: float, cap_s: float, rng: random.Random) -> float:
+    """Full jitter: uniform in [0, min(cap, base * 2**retry)]."""
+    return rng.uniform(0, min(cap_s, base_s * 2**retry))
+
+
+@dataclass
+class Attempt:
+    provider: str
+    model: str
+    ok: bool
+    error: str | None = None
+    skipped: bool = False
+
+
+@dataclass
+class CallOutcome:
+    result: ProviderResult
+    target: Target
+    attempts: list[Attempt] = field(default_factory=list)
+
+    @property
+    def fallback_used(self) -> bool:
+        return any(
+            a.provider != self.target.provider or a.model != self.target.model
+            for a in self.attempts
+        )
+
+
+class AllTargetsFailed(ProviderError):
+    def __init__(self, message: str, attempts: list[Attempt], status: int):
+        super().__init__(message, status=status, retryable=False)
+        self.attempts = attempts
+
+
+class ResilientCaller:
+    def __init__(
+        self,
+        providers: Mapping[str, Provider],
+        config: ResilienceConfig,
+        clock: Clock,
+        sleep: Sleep = asyncio.sleep,
+        rng: random.Random | None = None,
+    ):
+        self.providers = providers
+        self.config = config
+        self._sleep = sleep
+        self._rng = rng or random.Random()
+        self.breakers = {
+            name: CircuitBreaker(config.breaker.failure_threshold, config.breaker.recovery_s, clock)
+            for name in providers
+        }
+
+    async def call(self, request: ChatCompletionRequest, targets: list[Target]) -> CallOutcome:
+        attempts: list[Attempt] = []
+        last_status = 503
+        for target in targets:
+            breaker = self.breakers[target.provider]
+            provider = self.providers[target.provider]
+            for retry in range(self.config.max_retries + 1):
+                if not breaker.allow():
+                    attempts.append(
+                        Attempt(target.provider, target.model, False, "circuit open", True)
+                    )
+                    break
+                try:
+                    result = await asyncio.wait_for(
+                        provider.complete(request, target.model), self.config.timeout_s
+                    )
+                except (ProviderError, TimeoutError) as e:
+                    error = (
+                        ProviderError(f"{target.model}: timeout", status=504)
+                        if isinstance(e, TimeoutError)
+                        else e
+                    )
+                    attempts.append(Attempt(target.provider, target.model, False, str(error)))
+                    last_status = error.status
+                    if not error.retryable:
+                        # A client-side error from this upstream: retrying will not help, the next target might.
+                        breaker.record_success()
+                        break
+                    breaker.record_failure()
+                    if retry < self.config.max_retries:
+                        await self._sleep(
+                            backoff_delay(
+                                retry,
+                                self.config.backoff_base_s,
+                                self.config.backoff_max_s,
+                                self._rng,
+                            )
+                        )
+                    continue
+                breaker.record_success()
+                attempts.append(Attempt(target.provider, target.model, True))
+                return CallOutcome(result, target, attempts)
+        tried = ", ".join(f"{a.provider}/{a.model}: {a.error}" for a in attempts if not a.ok)
+        status = last_status if 400 <= last_status < 500 and last_status not in (408, 429) else 503
+        raise AllTargetsFailed(f"all upstream targets failed ({tried})", attempts, status)
