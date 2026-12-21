@@ -113,6 +113,9 @@ class Gateway:
         except GatewayError as e:
             record.status, record.error = e.status, e.code or e.type
             raise
+        except Exception:
+            record.status, record.error = 500, "internal_error"
+            raise
         finally:
             record.latency_ms = (time.perf_counter() - started) * 1000
             self.usage.write(record)

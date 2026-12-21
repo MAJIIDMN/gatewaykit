@@ -188,3 +188,20 @@ def test_toy_config_serves_offline():
         c, "Why is the sky blue? Explain.", headers={"Authorization": "Bearer demo-key-team-a"}
     )
     assert r.status_code == 200 and r.json()["model"] == "large"
+
+
+def test_unexpected_error_is_logged_as_500():
+    gateway = Gateway(config())
+
+    async def broken(request, targets):
+        raise RuntimeError("bug")
+
+    gateway.caller.call = broken
+    c = TestClient(create_app(gateway), raise_server_exceptions=False)
+    assert post(c, "hi").status_code == 500
+    assert (records(c)[0].status, records(c)[0].error) == (500, "internal_error")
+
+
+def test_non_bearer_authorization_is_rejected():
+    r = post(client(), "hi", headers={"Authorization": "Basic demo-a"})
+    assert r.status_code == 401

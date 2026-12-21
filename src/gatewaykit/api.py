@@ -13,7 +13,9 @@ from gatewaykit.gateway import Gateway
 def _bearer(request: Request) -> str | None:
     header = request.headers.get("authorization", "")
     scheme, _, value = header.partition(" ")
-    return value.strip() or None if scheme.lower() == "bearer" else None
+    if scheme.lower() != "bearer":
+        return None
+    return value.strip() or None
 
 
 def create_app(gateway: Gateway) -> FastAPI:
