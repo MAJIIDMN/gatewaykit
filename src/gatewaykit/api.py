@@ -57,6 +57,10 @@ def create_app(gateway: Gateway) -> FastAPI:
         ]
         return {"object": "list", "data": data}
 
+    @app.get("/v1/usage")
+    async def usage(request: Request) -> dict:
+        return gateway.usage(_bearer(request))
+
     @app.get("/healthz")
     async def healthz() -> dict:
         breakers = {name: b.state.value for name, b in gateway.caller.breakers.items()}

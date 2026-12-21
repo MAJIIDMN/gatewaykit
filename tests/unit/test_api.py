@@ -71,7 +71,7 @@ def post(c, text, headers=A, model="auto", **extra):
 
 
 def records(c):
-    return c.app.state.gateway.usage.records
+    return c.app.state.gateway.usage_sink.records
 
 
 def test_chat_completion_openai_shape_and_headers():
@@ -283,3 +283,27 @@ def test_stream_errors_before_the_first_byte_are_json():
     post(c, "one", headers=B)
     r = post(c, "two", headers=B, stream=True)
     assert r.status_code == 429 and r.json()["error"]["code"] == "rate_limit_exceeded"
+
+
+def test_usage_endpoint_reports_only_the_callers_tenant():
+    c = client()
+    post(c, "hi")
+    post(c, "hi")
+    post(c, "other team", headers=B)
+    r = c.get("/v1/usage", headers=A)
+    assert r.status_code == 200
+    body = r.json()
+    assert (body["tenant"], body["requests"], body["cache_hits"]) == ("team-a", 2, 1)
+    assert body["cost_usd"] > 0 and body["by_model"]["small"]["requests"] == 2
+    assert body["budget_usd"] is None
+    assert c.get("/v1/usage").status_code == 401
+
+
+def test_usage_endpoint_shows_budget_and_needs_a_readable_sink():
+    c = client()
+    headers = {"Authorization": "Bearer demo-c"}
+    post(c, "hi", headers=headers)
+    body = c.get("/v1/usage", headers=headers).json()
+    assert body["budget_usd"] == 0.00002 and body["spent_usd"] == body["cost_usd"] > 0
+    r = client(config(usage={"impl": "none"})).get("/v1/usage", headers=A)
+    assert r.status_code == 501 and r.json()["error"]["code"] == "usage_unavailable"

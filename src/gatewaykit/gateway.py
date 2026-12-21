@@ -8,7 +8,7 @@ import random
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, TypeVar
 
 from gatewaykit.accounting import request_cost
@@ -27,6 +27,7 @@ from gatewaykit.core.schemas import (
     UsageRecord,
     estimate_tokens,
 )
+from gatewaykit.core.stages import UsageLedger
 from gatewaykit.limits import Limiter, Tenant
 from gatewaykit.resilience import AllTargetsFailed, ResilientCaller, StreamOutcome
 
@@ -92,7 +93,7 @@ class Gateway:
         self.caller = ResilientCaller(self.providers, config.resilience, clock, sleep, rng)
         self.limiter = Limiter(config.limits, clock)
         self.cache = ResponseCache(config.cache)
-        self.usage = USAGE_SINKS.create(config.usage)
+        self.usage_sink = USAGE_SINKS.create(config.usage)
 
     def model_names(self) -> list[str]:
         names = list(self.config.models)
@@ -109,6 +110,25 @@ class Gateway:
             type="invalid_request_error",
             code="model_not_found",
         )
+
+    def usage(self, api_key: str | None) -> dict[str, Any]:
+        """The caller's own totals from the usage log, plus its budget."""
+        tenant = self.limiter.authenticate(api_key)
+        if not isinstance(self.usage_sink, UsageLedger):
+            raise GatewayError(
+                501,
+                f"The usage sink {self.config.usage.impl!r} keeps no readable records; "
+                "use memory, jsonl or sqlite.",
+                type="invalid_request_error",
+                code="usage_unavailable",
+            )
+        budget = tenant.config.budget_usd if tenant.config else None
+        return {
+            "object": "usage",
+            **asdict(self.usage_sink.totals(tenant.name)),
+            "budget_usd": budget,
+            "spent_usd": tenant.spent_usd,
+        }
 
     def _new_record(self, request: ChatCompletionRequest, tenant: Tenant) -> UsageRecord:
         return UsageRecord(
@@ -135,7 +155,7 @@ class Gateway:
         elif error is not None:
             record.status, record.error = 500, "internal_error"
         record.latency_ms = (time.perf_counter() - started) * 1000
-        self.usage.write(record)
+        self.usage_sink.write(record)
 
     def _admit(
         self, request: ChatCompletionRequest, tenant: Tenant, record: UsageRecord
