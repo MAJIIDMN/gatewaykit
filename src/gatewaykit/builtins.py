@@ -2,4 +2,4 @@
 
 from gatewaykit import accounting, routers  # noqa: F401
 from gatewaykit.cache import embedders, stores  # noqa: F401
-from gatewaykit.providers import fake, openai_compat  # noqa: F401
+from gatewaykit.providers import anthropic, fake, openai_compat  # noqa: F401
