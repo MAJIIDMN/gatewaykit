@@ -319,3 +319,14 @@ def test_budget_spend_survives_a_restart_with_a_persistent_sink(tmp_path):
     assert post(restarted, "a brand new question", headers=headers).status_code == 402
     spent = restarted.get("/v1/usage", headers=headers).json()["spent_usd"]
     assert spent >= 0.00002
+
+
+def test_each_request_is_logged_as_one_json_line(caplog):
+    c = client()
+    with caplog.at_level("INFO", logger="gatewaykit.access"):
+        post(c, "hi")
+        post(c, "hi", model="gpt-9")
+    lines = [json.loads(r.getMessage()) for r in caplog.records if r.name == "gatewaykit.access"]
+    assert [(x["status"], x["tenant"]) for x in lines] == [(200, "team-a"), (404, "team-a")]
+    assert lines[0]["provider"] == "cheap" and lines[1]["error"] == "model_not_found"
+    assert {"request_id", "latency_ms", "cost_usd", "cache", "fallback_used"} <= set(lines[0])

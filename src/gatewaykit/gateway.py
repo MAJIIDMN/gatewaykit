@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import random
 import time
 import uuid
@@ -33,6 +34,13 @@ from gatewaykit.metrics import Metrics
 from gatewaykit.resilience import AllTargetsFailed, ResilientCaller, StreamOutcome
 
 T = TypeVar("T")
+
+access_log = logging.getLogger("gatewaykit.access")
+_LOGGED = (
+    "ts", "request_id", "tenant", "requested_model", "model", "provider", "status", "error",
+    "cache", "fallback_used", "attempts", "prompt_tokens", "completion_tokens", "cost_usd",
+    "latency_ms",
+)  # fmt: skip
 
 
 def _headers(record: UsageRecord) -> dict[str, str]:
@@ -163,6 +171,8 @@ class Gateway:
         record.latency_ms = (time.perf_counter() - started) * 1000
         self.usage_sink.write(record)
         self.metrics.observe(record)
+        if access_log.isEnabledFor(logging.INFO):
+            access_log.info(json.dumps({k: getattr(record, k) for k in _LOGGED}))
 
     def _admit(
         self, request: ChatCompletionRequest, tenant: Tenant, record: UsageRecord

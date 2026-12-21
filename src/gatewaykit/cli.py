@@ -42,16 +42,24 @@ def serve(
     override: OverrideOpt = None,
     host: Annotated[str, typer.Option(help="Bind address.")] = "127.0.0.1",
     port: Annotated[int, typer.Option(help="Port.")] = 8000,
+    log_level: Annotated[str, typer.Option(help="Level of the JSON access log.")] = "info",
 ) -> None:
     """Serve CONFIG as an OpenAI-compatible API (POST /v1/chat/completions)."""
+    import logging
+
     import uvicorn
 
     from gatewaykit.api import create_app
     from gatewaykit.config import load_config, parse_overrides
     from gatewaykit.gateway import Gateway
 
+    access = logging.getLogger("gatewaykit.access")
+    access.setLevel(log_level.upper())
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    access.addHandler(handler)
     gateway = Gateway(load_config(config, parse_overrides(override)))
-    uvicorn.run(create_app(gateway), host=host, port=port)
+    uvicorn.run(create_app(gateway), host=host, port=port, log_level=log_level)
 
 
 def _write_report(out_dir: Path, text: str, data: dict) -> None:
