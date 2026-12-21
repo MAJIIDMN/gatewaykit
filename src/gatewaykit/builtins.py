@@ -1,5 +1,5 @@
 """Imports every built-in implementation module so each registers itself."""
 
-from gatewaykit import accounting  # noqa: F401
+from gatewaykit import accounting, routers  # noqa: F401
 from gatewaykit.cache import embedders, stores  # noqa: F401
 from gatewaykit.providers import fake, openai_compat  # noqa: F401
