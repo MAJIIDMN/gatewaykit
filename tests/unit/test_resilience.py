@@ -156,3 +156,9 @@ def test_client_error_everywhere_keeps_its_status():
     with pytest.raises(AllTargetsFailed) as e:
         asyncio.run(rc.call(chat("x"), [A, B]))
     assert e.value.status == 400
+
+
+def test_unexpected_exception_is_a_retryable_failure_with_fallback():
+    a = Scripted(KeyError("choices"), KeyError("choices"), KeyError("choices"))
+    out = asyncio.run(caller({"a": a, "b": Scripted()}).call(chat("x"), [A, B]))
+    assert out.target == B and "KeyError" in out.attempts[0].error and a.calls == 3

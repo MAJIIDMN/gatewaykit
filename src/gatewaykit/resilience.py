@@ -98,6 +98,15 @@ class CallOutcome:
         )
 
 
+def _as_provider_error(exc: Exception, model: str) -> ProviderError:
+    """Timeouts and unexpected exceptions (a buggy plugin, a parse error) count as retryable upstream failures."""
+    if isinstance(exc, ProviderError):
+        return exc
+    if isinstance(exc, TimeoutError):
+        return ProviderError(f"{model}: timeout", status=504)
+    return ProviderError(f"{model}: {type(exc).__name__}: {exc}", status=502)
+
+
 class AllTargetsFailed(ProviderError):
     def __init__(self, message: str, attempts: list[Attempt], status: int):
         super().__init__(message, status=status, retryable=False)
@@ -138,12 +147,8 @@ class ResilientCaller:
                     result = await asyncio.wait_for(
                         provider.complete(request, target.model), self.config.timeout_s
                     )
-                except (ProviderError, TimeoutError) as e:
-                    error = (
-                        ProviderError(f"{target.model}: timeout", status=504)
-                        if isinstance(e, TimeoutError)
-                        else e
-                    )
+                except Exception as e:
+                    error = _as_provider_error(e, target.model)
                     attempts.append(Attempt(target.provider, target.model, False, str(error)))
                     last_status = error.status
                     if not error.retryable:
