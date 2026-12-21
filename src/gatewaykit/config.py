@@ -154,7 +154,13 @@ def parse_overrides(items: list[str] | None) -> dict[str, Any]:
 def _deep_merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
     merged = dict(base)
     for key, value in extra.items():
-        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+        current = merged.get(key)
+        swaps_impl = (
+            isinstance(value, dict)
+            and isinstance(current, dict)
+            and value.get("impl", current.get("impl")) != current.get("impl")
+        )
+        if isinstance(value, dict) and isinstance(current, dict) and not swaps_impl:
             merged[key] = _deep_merge(merged[key], value)
         else:
             merged[key] = value
@@ -162,7 +168,11 @@ def _deep_merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_config(path: str | Path, overrides: dict[str, Any] | None = None) -> GatewayConfig:
-    """Load YAML; `extends: other.yaml` (relative to this file) is deep-merged underneath."""
+    """Load YAML; `extends: other.yaml` (relative to this file) is deep-merged underneath.
+
+    A mapping that names a different `impl` than its parent replaces it instead of merging, so the
+    parent's params do not leak into another implementation.
+    """
     path = Path(path)
     data = yaml.safe_load(path.read_text()) or {}
     parent = data.pop("extends", None)

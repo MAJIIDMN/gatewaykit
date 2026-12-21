@@ -63,3 +63,14 @@ def test_overrides_parse_yaml_scalars():
     assert parse_overrides(["a.b=1", "a.c=true", "d=x"]) == {"a": {"b": 1, "c": True}, "d": "x"}
     with pytest.raises(ValueError):
         parse_overrides(["oops"])
+
+
+def test_changing_impl_replaces_the_stage_spec(tmp_path):
+    base = dict(BASE, router={"impl": "rules", "cheap": "small", "strong": "small"})
+    write(tmp_path, base, "base.yaml")
+    child = write(
+        tmp_path, {"extends": "base.yaml", "router": {"impl": "static", "model": "small"}}
+    )
+    assert load_config(child).router.params == {"model": "small"}
+    same = write(tmp_path, {"extends": "base.yaml", "router": {"strong": "x"}}, "same.yaml")
+    assert load_config(same).router.params == {"cheap": "small", "strong": "x"}
