@@ -8,7 +8,7 @@ DOWN ?= cheap
 
 PORT ?= 8000
 
-.PHONY: setup hooks test lint format traffic eval chaos router serve stages clean
+.PHONY: setup hooks test lint format traffic eval chaos router loadtest serve stages clean
 
 setup:            ## core + dev tools; enough for tests and the offline demo
 	uv sync
@@ -39,6 +39,9 @@ chaos:            ## replay TRAFFIC with provider $(DOWN) failing every call
 router:           ## train the classifier router on TRAFFIC, score it on held-out groups
 	$(RUN) gatewaykit router train $(TRAFFIC)
 	$(RUN) gatewaykit router eval $(TRAFFIC)
+
+loadtest:         ## HTTP latency of the gateway itself: zero-latency fakes, 500 requests, 10 at a time
+	$(RUN) python scripts/loadtest.py -c configs/loadtest.yaml --port 18433 -n 500 --concurrency 10
 
 serve:            ## OpenAI-compatible API on 127.0.0.1:$(PORT)
 	$(RUN) gatewaykit serve -c $(CONFIG) --port $(PORT)

@@ -1,0 +1,7 @@
+extends: toy.yaml
+name: loadtest
+description: >
+  The toy gateway with zero-latency fake providers, no keys, limits or usage log, for measuring
+  what the gateway itself adds over HTTP (`make loadtest`).
+limits: {require_key: false, keys: []}
+usage: {impl: none}
