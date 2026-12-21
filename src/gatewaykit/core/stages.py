@@ -50,3 +50,12 @@ class VectorStore(Protocol):
 @runtime_checkable
 class UsageSink(Protocol):
     def write(self, record: UsageRecord) -> None: ...
+
+
+@runtime_checkable
+class UsageLedger(UsageSink, Protocol):
+    """A sink that can read its records back: enables `GET /v1/usage` and budgets across restarts."""
+
+    def totals(self, tenant: str) -> Any:
+        """`UsageTotals` for one tenant."""
+        ...

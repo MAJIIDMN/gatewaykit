@@ -43,3 +43,34 @@ def test_memory_and_none_sinks():
     mem.write(record())
     assert len(mem.records) == 1
     USAGE_SINKS.create({"impl": "none"}).write(record())
+
+
+def sink_spec(impl, tmp_path):
+    paths = {"jsonl": tmp_path / "u.jsonl", "sqlite": tmp_path / "u.sqlite"}
+    return {"impl": impl, "path": str(paths[impl])} if impl in paths else {"impl": impl}
+
+
+@pytest.mark.parametrize("impl", ["memory", "jsonl", "sqlite"])
+def test_sinks_total_usage_per_tenant(impl, tmp_path):
+    sink = USAGE_SINKS.create(sink_spec(impl, tmp_path))
+    sink.write(record(tenant="a", cost_usd=0.5, model="small"))
+    sink.write(record(request_id="r2", tenant="a", cost_usd=0.0, cache="exact", model="small"))
+    sink.write(record(request_id="r3", tenant="a", cost_usd=0.25, model="large", status=503))
+    sink.write(record(request_id="r4", tenant="b", cost_usd=9.0))
+    totals = sink.totals("a")
+    assert (totals.requests, totals.errors, totals.cache_hits) == (3, 1, 1)
+    assert totals.cost_usd == pytest.approx(0.75)
+    assert (totals.prompt_tokens, totals.completion_tokens) == (30, 15)
+    assert totals.by_model["small"] == {"requests": 2, "cost_usd": pytest.approx(0.5)}
+    assert sink.totals("nobody").requests == 0
+
+
+def test_sqlite_sink_keeps_records_across_restarts(tmp_path):
+    spec = sink_spec("sqlite", tmp_path)
+    first = USAGE_SINKS.create(spec)
+    first.write(record(tenant="a", cost_usd=0.5, extra={"cache_score": 0.93}))
+    first.close()
+    again = USAGE_SINKS.create(spec)
+    assert again.totals("a").cost_usd == pytest.approx(0.5)
+    again.write(record(request_id="r2", tenant="a", cost_usd=0.5))
+    assert again.totals("a").requests == 2
