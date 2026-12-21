@@ -1,4 +1,8 @@
+import importlib.util
 import json
+import os
+import sys
+import uuid
 
 import pytest
 
@@ -74,3 +78,25 @@ def test_sqlite_sink_keeps_records_across_restarts(tmp_path):
     assert again.totals("a").cost_usd == pytest.approx(0.5)
     again.write(record(request_id="r2", tenant="a", cost_usd=0.5))
     assert again.totals("a").requests == 2
+
+
+def test_postgres_sink_explains_the_missing_extra(monkeypatch):
+    monkeypatch.setitem(sys.modules, "psycopg", None)
+    monkeypatch.setenv("GK_TEST_DSN", "postgresql://localhost/none")
+    with pytest.raises(ValueError, match=r"gatewaykit\[postgres\]"):
+        USAGE_SINKS.create({"impl": "postgres", "dsn_env": "GK_TEST_DSN"})
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("psycopg") is None
+    or not os.environ.get("GATEWAYKIT_TEST_POSTGRES_DSN"),
+    reason="needs the postgres extra and GATEWAYKIT_TEST_POSTGRES_DSN pointing at a scratch database",
+)
+def test_postgres_sink_totals():
+    sink = USAGE_SINKS.create({"impl": "postgres", "dsn_env": "GATEWAYKIT_TEST_POSTGRES_DSN"})
+    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    sink.write(record(tenant=tenant, cost_usd=0.5))
+    sink.write(record(request_id="r2", tenant=tenant, cache="exact"))
+    totals = sink.totals(tenant)
+    assert (totals.requests, totals.cache_hits, totals.prompt_tokens) == (2, 1, 20)
+    assert totals.cost_usd == pytest.approx(0.5)

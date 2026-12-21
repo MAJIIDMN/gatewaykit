@@ -15,6 +15,9 @@ dependencies = [
     "uvicorn>=0.32",
 ]
 
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.2"]
+
 [project.urls]
 Repository = "https://github.com/MAJIIDMN/gatewaykit"
 

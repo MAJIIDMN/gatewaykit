@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from gatewaykit.config import PricingConfig
 from gatewaykit.core.registry import USAGE_SINKS, NoParams
@@ -156,19 +157,26 @@ class SqlSink:
             f"WHERE tenant = {ph} GROUP BY 1",
             (NO_MODEL, tenant),
         )
+        # int()/float(): Postgres returns SUM over integers as Decimal.
         return UsageTotals(
             tenant,
-            requests,
-            errors or 0,
-            prompt or 0,
-            completion or 0,
-            cost or 0.0,
-            hits or 0,
-            {m: {"requests": n, "cost_usd": c or 0.0} for m, n, c in by_model},
+            int(requests),
+            int(errors or 0),
+            int(prompt or 0),
+            int(completion or 0),
+            float(cost or 0.0),
+            int(hits or 0),
+            {m: {"requests": int(n), "cost_usd": float(c or 0.0)} for m, n, c in by_model},
         )
 
     def close(self) -> None:
         self._db.close()
+
+
+class PostgresParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dsn_env: str = Field("GATEWAYKIT_POSTGRES_DSN", description="Env var holding the DSN.")
 
 
 class SqliteParams(BaseModel):
@@ -200,3 +208,16 @@ def sqlite(params: SqliteParams, **_) -> SqlSink:
     """One row per request in a SQLite file; survives restarts and answers per-tenant totals."""
     Path(params.path).parent.mkdir(parents=True, exist_ok=True)
     return SqlSink(sqlite3.connect(params.path, check_same_thread=False))
+
+
+@USAGE_SINKS.register("postgres", PostgresParams)
+def postgres(params: PostgresParams, **_) -> SqlSink:
+    """Same table as sqlite in a Postgres database (extra: gatewaykit[postgres])."""
+    try:
+        import psycopg
+    except ImportError as e:
+        raise ValueError("the postgres sink needs: pip install 'gatewaykit[postgres]'") from e
+    dsn = os.environ.get(params.dsn_env)
+    if not dsn:
+        raise ValueError(f"env var {params.dsn_env} is not set")
+    return SqlSink(psycopg.connect(dsn), placeholder="%s")
