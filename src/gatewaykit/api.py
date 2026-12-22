@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
+from gatewaykit import __version__
 from gatewaykit.core.schemas import ChatCompletionRequest, GatewayError
 from gatewaykit.gateway import Gateway
 from gatewaykit.metrics import CONTENT_TYPE
@@ -20,7 +24,12 @@ def _bearer(request: Request) -> str | None:
 
 
 def create_app(gateway: Gateway) -> FastAPI:
-    app = FastAPI(title="gatewaykit", version="0.1.0")
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        await gateway.aclose()
+
+    app = FastAPI(title="gatewaykit", version=__version__, lifespan=lifespan)
     app.state.gateway = gateway
 
     @app.exception_handler(GatewayError)

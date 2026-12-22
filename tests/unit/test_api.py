@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -6,6 +7,7 @@ from fastapi.testclient import TestClient
 from gatewaykit.api import create_app
 from gatewaykit.config import GatewayConfig, load_config
 from gatewaykit.core.registry import StageSpec
+from gatewaykit.core.schemas import ChatCompletionRequest, StreamDelta
 from gatewaykit.gateway import Gateway
 
 A = {"Authorization": "Bearer demo-a"}
@@ -60,6 +62,10 @@ def config(**changes) -> GatewayConfig:
 
 def client(cfg=None) -> TestClient:
     return TestClient(create_app(Gateway(cfg or config())))
+
+
+def chat_body(text, model="auto", **extra):
+    return {"model": model, "messages": [{"role": "user", "content": text}], **extra}
 
 
 def post(c, text, headers=A, model="auto", **extra):
@@ -330,3 +336,45 @@ def test_each_request_is_logged_as_one_json_line(caplog):
     assert [(x["status"], x["tenant"]) for x in lines] == [(200, "team-a"), (404, "team-a")]
     assert lines[0]["provider"] == "cheap" and lines[1]["error"] == "model_not_found"
     assert {"request_id", "latency_ms", "cost_usd", "cache", "fallback_used"} <= set(lines[0])
+
+
+def test_a_client_disconnect_closes_the_upstream_stream():
+    closed = []
+
+    class Endless:
+        async def complete(self, request, model):
+            raise NotImplementedError
+
+        async def stream(self, request, model):
+            try:
+                while True:
+                    yield StreamDelta("tick ")
+            finally:
+                closed.append(model)
+
+    gateway = Gateway(config())
+    gateway.providers["cheap"] = gateway.caller.providers["cheap"] = Endless()
+
+    async def go():
+        stream = await gateway.stream(ChatCompletionRequest(**chat_body("hi")), "demo-a")
+        await anext(stream.events)
+        await anext(stream.events)
+        await stream.events.aclose()
+        return list(closed)
+
+    assert asyncio.run(go()) == ["c-1"], "closed right away, not when the event loop shuts down"
+    rec = gateway.usage_sink.records[0]
+    assert (rec.status, rec.error) == (499, "client_disconnected")
+
+
+def test_shutdown_closes_http_provider_clients():
+    gateway = Gateway(config())
+    closed = []
+
+    async def aclose():
+        closed.append(True)
+
+    gateway.providers["cheap"].aclose = aclose
+    with TestClient(create_app(gateway)):
+        pass
+    assert closed == [True]

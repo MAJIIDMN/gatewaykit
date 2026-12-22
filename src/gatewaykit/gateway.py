@@ -107,6 +107,12 @@ class Gateway:
         self.cache = ResponseCache(config.cache)
         self.metrics = Metrics()
 
+    async def aclose(self) -> None:
+        """Close providers that hold connections (the HTTP ones)."""
+        for provider in self.providers.values():
+            if hasattr(provider, "aclose"):
+                await provider.aclose()
+
     def breaker_states(self) -> dict[str, str]:
         return {name: b.state.value for name, b in self.caller.breakers.items()}
 
@@ -390,6 +396,7 @@ class Gateway:
         finally:
             if not done:
                 record.status, record.error = 499, "client_disconnected"
+            await outcome.deltas.aclose()
             self._finish(record, started)
 
     @staticmethod

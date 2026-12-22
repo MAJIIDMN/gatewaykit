@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import random
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TypeVar
@@ -137,8 +138,9 @@ async def _as_stream(
     provider: Provider, request: ChatCompletionRequest, model: str
 ) -> AsyncIterator[StreamDelta]:
     if isinstance(provider, StreamingProvider):
-        async for delta in provider.stream(request, model):
-            yield delta
+        async with aclosing(provider.stream(request, model)) as deltas:
+            async for delta in deltas:
+                yield delta
         return
     result = await provider.complete(request, model)
     yield StreamDelta(
@@ -196,8 +198,8 @@ class ResilientCaller:
     async def _continue(
         self, target: Target, head: StreamDelta, rest: AsyncIterator[StreamDelta]
     ) -> AsyncIterator[StreamDelta]:
-        yield head
         try:
+            yield head
             while True:
                 try:
                     delta = await asyncio.wait_for(anext(rest), self.config.timeout_s)
