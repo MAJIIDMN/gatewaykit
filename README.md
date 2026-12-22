@@ -6,16 +6,16 @@ One OpenAI-compatible endpoint in front of many LLMs: routing, fallback, caching
 ![python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
-[Results](#results-on-the-toy-traffic) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Serve it](#serve-it) · [Use it in a project](#use-it-in-a-project) · [Roadmap](#roadmap)
+[Results](#results-on-the-toy-traffic) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Serve it](#serve-it) · [Use it in a project](#use-it-in-a-project) · [Configuration](#configuration) · [Limitations](#limitations)
 
 This is `make eval` replaying 400 labelled requests through three offline fake providers (no API key, no network):
 
 ```text
-| config         | answered | limited (402/429) | cost      | cost vs first | quality proxy | cache hits   | sent to strong | overhead p95 ms |
-|----------------|----------|-------------------|-----------|---------------|---------------|--------------|----------------|-----------------|
-| strong_only    | 380/400  | 20                | $0.049290 | +0.0%         | 95.0%         | 0 (0 false)  | 100.0%         | 0.05            |
-| router_nocache | 388/400  | 12                | $0.035457 | -28.1%        | 93.3%         | 0 (0 false)  | 32.5%          | 0.05            |
-| toy            | 394/400  | 6                 | $0.016807 | -65.9%        | 93.9%         | 234 (0 false)| 36.9%          | 0.89            |
+| config         | answered | limited (402/429) | cost      | cost vs first | quality proxy | cache hits    | sent to strong | overhead p95 ms |
+|----------------|----------|-------------------|-----------|---------------|---------------|---------------|----------------|-----------------|
+| strong_only    | 380/400  | 20                | $0.049290 | +0.0%         | 95.0%         | 0 (0 false)   | 100.0%         | 0.06            |
+| router_nocache | 388/400  | 12                | $0.035457 | -28.1%        | 93.3%         | 0 (0 false)   | 32.5%          | 0.06            |
+| toy            | 394/400  | 6                 | $0.016807 | -65.9%        | 93.9%         | 234 (0 false) | 36.9%          | 0.93            |
 ```
 
 ## Why
@@ -32,12 +32,12 @@ LiteLLM proxy instead; gatewaykit's `openai_compat` provider can sit in front of
 
 ## Results on the toy traffic
 
-All numbers below come from `make eval` and `make chaos` on the committed traffic file
-(`evals/traffic/toy.jsonl`, 400 requests, 129 hard). The providers are fakes with known solve
-rates, so **quality is a proxy**: the share of answers equal to the labelled answer. It shows the
-mechanics (hard prompts reach the strong model, repeats are served from cache), not the quality
-of any real model. The rules router is near-perfect here because the toy hard prompts are long;
-real traffic is harder to separate.
+All numbers below come from `make eval`, `make chaos`, `make router` and `make loadtest` on the
+committed traffic file (`evals/traffic/toy.jsonl`, 400 requests, 129 hard). The providers are
+fakes with known solve rates, so **quality is a proxy**: the share of answers equal to the
+labelled answer. It shows the mechanics (hard prompts reach the strong model, repeats are served
+from cache), not the quality of any real model. The routers are near-perfect here because the toy
+hard prompts are long; real traffic is harder to separate.
 
 | Metric (PRD) | Result | How |
 |---|---|---|
@@ -45,7 +45,9 @@ real traffic is harder to separate.
 | Quality proxy vs always-strong | 93.9% vs 95.0% | `make eval` |
 | Availability with the cheap provider down | 100.0% (95 fallbacks, 13 breaker transitions) | `make chaos` |
 | Cache false-hit rate | 47.4% at 0.75, 0.0% at 0.85, 0.0% at 0.95 | `make eval` sweep |
-| Gateway overhead p95 | 0.89 ms in-process with fake zero-latency providers; over HTTP not measured yet (roadmap) | `make eval` |
+| Gateway overhead p95, in process | 0.93 ms | `make eval` |
+| Gateway overhead p95, over HTTP | 1.92 ms one request at a time; 16.0 to 26.6 ms with 10 in flight (two runs) | `make loadtest` |
+| Classifier router, held-out groups | 100.0% accuracy on 73 requests | `make router` |
 
 The threshold sweep (`make eval`, second table) is the reason the default threshold is 0.9:
 
@@ -72,14 +74,19 @@ Spain?" as the same question. That is the failure the false-hit column exists to
 Fewer requests are answered with `cheap` down because the backup model costs more, so the
 `team-c` budget runs out sooner (those are 402s, not failures).
 
+`make loadtest` starts the gateway with zero-latency fakes on 127.0.0.1:18433 and sends 500 unique
+prompts, so every request takes the full path. The 1.92 ms figure is the same script with
+`--concurrency 1`; with 10 requests in flight on one worker the p95 mostly measures queueing.
+
 ## How it works
 
 ```mermaid
 flowchart LR
     C[Client] -->|POST /v1/chat/completions| A[auth: API key]
-    A --> L[limits: req/min, tokens/min, USD budget]
+    A --> X[redactor: mask PII]
+    X --> L[limits: req/min, tokens/min, USD budget]
     L --> K{cache: exact, then semantic}
-    K -->|hit| R[response]
+    K -->|hit| R[response or SSE stream]
     K -->|miss| RT[router: model for 'auto']
     RT --> RS[resilience: retry + breaker]
     RS --> P1[primary provider]
@@ -91,14 +98,21 @@ flowchart LR
 
 | Stage | Built-in implementations | Picked by |
 |---|---|---|
-| `provider` | `fake` (echo, fixed, oracle; latency and failure knobs), `openai_compat` (OpenAI, vLLM, Ollama, LiteLLM over httpx) | `providers.<name>.impl` |
-| `router` | `static`, `rules` (prompt length, keywords) | `router.impl` |
+| `provider` | `fake` (echo, fixed, oracle; latency and failure knobs), `openai_compat` (OpenAI, vLLM, Ollama, LiteLLM), `anthropic` (Messages API) | `providers.<name>.impl` |
+| `router` | `static`, `rules` (prompt length, keywords), `classifier` (logistic regression on hashed features) | `router.impl` |
+| `redactor` | `regex` (emails, Luhn-checked card numbers, IPv4, phone numbers, your own patterns) | `redactor.impl` |
+| `embedder` | `hashing`; `sentence_transformers` with the `embeddings` extra | `cache.semantic.embedder` |
+| `store` | `memory`; `redis` with the `redis` extra | `cache.semantic.store` |
+| `usage_sink` | `jsonl`, `sqlite`, `memory`, `none`; `postgres` with the `postgres` extra | `usage.impl` |
 | resilience | retries with full-jitter backoff, per-provider circuit breaker, ordered fallback, timeout | `resilience:` |
-| cache | exact cache + semantic cache over an `embedder` (`hashing`) and a `store` (`memory`), namespaced by tenant and requested model | `cache:` |
-| limits | API keys, token buckets for requests/min and tokens/min, USD budget per key, in memory | `limits:` |
-| accounting | dated pricing YAML, one usage record per request | `pricing:`, `usage.impl` (`jsonl`, `memory`, `none`) |
+| limits | API keys, token buckets for requests/min and tokens/min, USD budget per key | `limits:` |
 
-Details, including error codes and the replay clock: [docs/architecture.md](docs/architecture.md).
+Streaming follows one rule: retries and fallback run until a target sends its first chunk. After
+that the client already holds part of an answer, so a failure ends the stream with an error event
+instead of switching providers.
+
+Details, including error codes, budgets across restarts and the replay clock:
+[docs/architecture.md](docs/architecture.md).
 
 ## Quick start
 
@@ -112,18 +126,22 @@ make test
 ```
 
 ```text
-73 passed in 1.58s
+119 passed, 2 skipped in 1.48s
 ```
 
-Replay the toy traffic and the provider-outage test:
+The two skipped tests need a Postgres database or the `embeddings` extra.
+
+Replay the toy traffic, the provider-outage test and the router training:
 
 ```bash
 make eval
 make chaos
+make router
 ```
 
 Reports land in `runs/replay/report.md` and `runs/chaos/report.md`, with per-request rows and a
-`summary.json` next to them.
+`summary.json` next to them. `make router` writes the model to `runs/router/classifier.json`,
+which `configs/classifier.yaml` uses.
 
 ## Serve it
 
@@ -142,18 +160,59 @@ curl -s http://127.0.0.1:18000/v1/chat/completions \
 ```
 
 ```text
-{"id":"chatcmpl-3e4be861da294c34","object":"chat.completion","created":1797889111,"model":"small","choices":[{"index":0,"message":{"role":"assistant","content":"Paris"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}
+{"id":"chatcmpl-8c9973a6d6b24a09","object":"chat.completion","created":1797907209,"model":"small","choices":[{"index":0,"message":{"role":"assistant","content":"Paris"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}
 ```
 
 The response headers say what happened: `x-gatewaykit-model: small`, `x-gatewaykit-provider:
-cheap`, `x-gatewaykit-cache: miss`, `x-gatewaykit-fallback: false`, `x-gatewaykit-cost-usd`. Each
-request appends one line to `runs/toy/usage.jsonl`. `GET /v1/models` lists the models and
-`GET /healthz` shows each provider's breaker state. The `metadata.expected` field only matters to
-the fake oracle provider.
+cheap`, `x-gatewaykit-cache: miss`, `x-gatewaykit-fallback: false`, `x-gatewaykit-cost-usd`. The
+`metadata.expected` field only matters to the fake oracle provider.
+
+Add `"stream": true` to get server-sent events in the OpenAI chunk format:
+
+```bash
+curl -sN http://127.0.0.1:18000/v1/chat/completions \
+  -H 'Authorization: Bearer demo-key-team-a' \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"auto","stream":true,"messages":[{"role":"user","content":"Name the capital city of Peru."}],"metadata":{"expected":"Lima"}}'
+```
+
+```text
+data: {"id": "chatcmpl-8287aad20d164ef1", "object": "chat.completion.chunk", "created": 1797907209, "model": "small", "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-8287aad20d164ef1", "object": "chat.completion.chunk", "created": 1797907209, "model": "small", "choices": [{"index": 0, "delta": {"content": "Lima"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-8287aad20d164ef1", "object": "chat.completion.chunk", "created": 1797907209, "model": "small", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+
+data: [DONE]
+```
+
+Send `"stream_options": {"include_usage": true}` to get a final chunk with token counts.
+
+A tenant reads its own totals with the same key:
+
+```bash
+curl -s http://127.0.0.1:18000/v1/usage -H 'Authorization: Bearer demo-key-team-a'
+```
+
+```text
+{"object":"usage","tenant":"team-a","requests":2,"errors":0,"prompt_tokens":16,"completion_tokens":3,"cost_usd":4.2e-6,"cache_hits":0,"by_model":{"small":{"requests":2,"cost_usd":4.2e-6}},"budget_usd":null,"spent_usd":4.2e-6}
+```
+
+The other endpoints:
+
+| Endpoint | What it returns |
+|---|---|
+| `GET /v1/models` | the router alias and the configured models |
+| `GET /metrics` | Prometheus text: requests by tenant, model, status and cache outcome; cost; tokens; fallbacks; a latency histogram; breaker state per provider |
+| `GET /healthz` | status and each provider's breaker state |
+
+`make serve` also prints one JSON line per request on stderr (logger `gatewaykit.access`), and
+the toy config appends each request to `runs/toy/usage.jsonl`.
 
 Errors use the OpenAI error object: 401 `invalid_api_key`, 404 `model_not_found`, 429
 `rate_limit_exceeded` with `Retry-After`, 402 `insufficient_quota` when a key's budget is spent,
-503 when every provider in the chain failed.
+503 when every provider in the chain failed, 501 `usage_unavailable` from `/v1/usage` when the
+usage sink keeps nothing readable.
 
 ## Use it in a project
 
@@ -163,13 +222,28 @@ Errors use the OpenAI error object: 401 `invalid_api_key`, 404 `model_not_found`
    ```yaml
    providers:
      openai: {impl: openai_compat, base_url: https://api.openai.com/v1, api_key_env: OPENAI_API_KEY}
+     claude: {impl: anthropic, api_key_env: ANTHROPIC_API_KEY}
      local: {impl: openai_compat, base_url: http://localhost:11434/v1}
    limits:
      keys:
        - {tenant: search-team, key_env: GATEWAY_KEY_SEARCH, requests_per_min: 600, budget_usd: 50}
+   usage: {impl: sqlite, path: runs/usage.sqlite}
+   redactor: {impl: regex}
    ```
 
-2. Add a stage of your own by registering it in a module and listing that module under
+2. Install the extras you name in the config:
+
+   ```bash
+   uv sync --extra postgres --extra redis
+   ```
+
+   `postgres` adds psycopg for the `postgres` usage sink (DSN in `GATEWAYKIT_POSTGRES_DSN`) and
+   `redis` adds redis-py for the `redis` cache store. The `embeddings` extra adds
+   sentence-transformers for the `sentence_transformers` embedder; it pulls in torch, so add it
+   only where you have the room. Name every extra you use in one `uv sync`, since a bare
+   `uv sync` removes the others.
+
+3. Add a stage of your own by registering it in a module and listing that module under
    `plugins:`:
 
    ```python
@@ -205,11 +279,13 @@ Errors use the OpenAI error object: 401 `invalid_api_key`, 404 `model_not_found`
      loud: {impl: shout, prefix: "!! "}
    ```
 
-   The same pattern works for `ROUTERS`, `EMBEDDERS`, `STORES` and `USAGE_SINKS`;
-   `gatewaykit stages` lists what is registered.
+   A provider without a `stream` method is streamed as one chunk. The same pattern works for
+   `ROUTERS`, `EMBEDDERS`, `STORES`, `USAGE_SINKS` and `REDACTORS`; `gatewaykit stages` lists
+   what is registered.
 
-3. Build a traffic file from your own logs in the format of `evals/traffic/toy.jsonl` and run
-   `gatewaykit replay` with your configs to compare cost and cache behaviour before you deploy.
+4. Build a traffic file from your own logs in the format of `evals/traffic/toy.jsonl`, then
+   compare configs offline with `gatewaykit replay` and train the classifier router on it with
+   `gatewaykit router train YOUR_FILE.jsonl` (any label field: `--label-field`, `--positive`).
 
 ## Configuration
 
@@ -222,11 +298,12 @@ time with `-o key.path=value`.
 | `providers` | name -> `{impl, ...params}` |
 | `models` | public model name -> ordered `targets` (`provider`, upstream `model`); later targets are fallbacks |
 | `router_alias`, `router` | requested model name that triggers the router (default `auto`) and the router stage |
+| `redactor` | optional stage that masks personal data before cache, logs and upstreams |
 | `resilience` | `max_retries`, `backoff_base_s`, `backoff_max_s`, `timeout_s`, `breaker.failure_threshold`, `breaker.recovery_s` |
-| `cache` | `exact: bool`, `semantic: {threshold, embedder, store}` or `null` |
+| `cache` | `exact: bool`, `exact_max_entries`, `semantic: {threshold, embedder, store}` or `null` |
 | `limits` | `require_key`, `keys: [{tenant, key or key_env, requests_per_min, tokens_per_min, budget_usd}]` |
 | `pricing` | path to a pricing YAML (`as_of`, USD per million tokens per upstream model) or the same inline |
-| `usage` | usage sink stage, e.g. `{impl: jsonl, path: runs/usage.jsonl}` |
+| `usage` | usage sink stage, e.g. `{impl: sqlite, path: runs/usage.sqlite}` |
 
 ## Data
 
@@ -238,17 +315,18 @@ time with `-o key.path=value`.
 ## Repository layout
 
 ```text
-configs/        toy.yaml, strong_only.yaml, router_nocache.yaml, pricing.yaml
+configs/        toy, strong_only, router_nocache, classifier, loadtest, pricing
 docs/           architecture.md
 evals/traffic/  toy.jsonl (400 labelled requests) + README
-scripts/        make_traffic.py
+scripts/        make_traffic.py, loadtest.py
 src/gatewaykit/ core/ (schemas, stage protocols, registry), providers/, cache/,
-                routers.py, resilience.py, limits.py, accounting.py, gateway.py,
-                api.py, replay.py, report.py, cli.py, config.py
+                routers.py, classifier.py, redaction.py, resilience.py, limits.py,
+                accounting.py, metrics.py, gateway.py, api.py, replay.py, report.py,
+                cli.py, config.py
 tests/          unit/ and integration/
 ```
 
-## Development
+## Contributing
 
 ```bash
 make lint
@@ -257,35 +335,29 @@ make hooks
 ```
 
 `make hooks` installs the pre-commit hooks (ruff, whitespace, private-key check). CI runs lint,
-tests, `make eval` and `make chaos` on every push. Questions, bugs and new providers: open an
-issue or a pull request on GitHub; a new stage needs a test next to the existing ones in
-`tests/unit/`.
+tests, `make eval`, `make chaos` and `make router` on every push. Questions, bugs and new
+providers: open an issue or a pull request on GitHub; a new stage needs a test next to the
+existing ones in `tests/unit/`.
 
 ## Limitations
 
-- No streaming yet: `stream: true` returns a 400.
-- Limits, budgets and the cache live in process memory; they reset on restart and are not shared
-  between workers.
+- Rate-limit buckets and the exact cache live in process memory and are not shared between
+  workers. Budgets survive a restart only because spend is summed from the usage log at startup;
+  with `memory` or `none` as the sink they start at zero.
+- Budgets are lifetime totals of the usage log. For a monthly budget, rotate the log.
+- A budget is checked before a call and charged after, so the last request can overshoot it by
+  its own cost. Budgets are per key; after a restart every key of a tenant starts from the
+  tenant's whole logged spend.
+- The `jsonl` sink re-reads the whole file for `/v1/usage` and at startup; use `sqlite` or
+  `postgres` for long-lived logs.
 - The hashing embedder is lexical. It misses paraphrases with different words and needs a high
-  threshold to avoid false hits; a sentence-embedding model would do better.
+  threshold to avoid false hits; the `sentence_transformers` embedder matches by meaning.
 - Token counts for the fake provider and for upstreams that omit `usage` are estimated at four
   characters per token.
-- A budget is checked before a call and charged after, so the last request can overshoot it by
-  its own cost.
 - The cache ignores `temperature`, apart from the exact-match key including it.
-
-## Roadmap
-
-Not built yet, in planned order:
-
-- SSE streaming, with fallback allowed only before the first chunk is sent.
-- `classifier` router (hashed features + logistic regression) with `gatewaykit router train|eval`
-  on a held-out split.
-- SQLite persistence for limits and usage; `GET /v1/usage` per key.
-- `/metrics` in Prometheus format.
-- Redis store and limiter, Postgres usage sink, sentence-transformers embedder as optional extras.
-- HTTP load test with httpx for gateway overhead over the network; PII masking hook; a LiteLLM
-  comparison note.
+- The redis store compares vectors in the gateway process, which is fine for thousands of entries
+  per tenant, not millions.
+- Not built: OpenTelemetry traces, a Redis rate limiter shared by replicas, a LiteLLM comparison.
 
 ## Projects built on it
 
