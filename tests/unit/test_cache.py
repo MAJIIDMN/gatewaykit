@@ -42,7 +42,6 @@ def test_memory_store_searches_one_namespace_and_caps_size():
     assert store.search("t2", [1.0, 0.0]) is None
     store.add("t1", [0.0, 1.0], "y")
     store.add("t1", [0.6, 0.8], "z")
-    assert len(store) == 2
     assert store.search("t1", [1.0, 0.0])[1] == "z", "oldest entry 'x' was dropped"
 
 
@@ -157,3 +156,13 @@ def test_sentence_transformers_embedder_scores_paraphrases_higher():
     )
     assert np.linalg.norm(a) == pytest.approx(1.0, abs=1e-4)
     assert a @ b > a @ c
+
+
+def test_exact_cache_drops_the_least_recently_used_entry():
+    cache = ResponseCache(CacheConfig(exact=True, exact_max_entries=2))
+    for q in ("q1", "q2"):
+        cache.store("t", chat(q), answer(q))
+    assert cache.lookup("t", chat("q1")) is not None, "touch q1 so q2 is the oldest"
+    cache.store("t", chat("q3"), answer("q3"))
+    assert cache.lookup("t", chat("q2")) is None
+    assert cache.lookup("t", chat("q1")).answer.text == "q1"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
@@ -42,7 +43,7 @@ def _exact_key(namespace: str, request: ChatCompletionRequest) -> str:
 class ResponseCache:
     def __init__(self, config: CacheConfig):
         self.config = config
-        self._exact: dict[str, CachedAnswer] = {}
+        self._exact: OrderedDict[str, CachedAnswer] = OrderedDict()
         semantic = config.semantic
         self.threshold = semantic.threshold if semantic else None
         self._embedder = EMBEDDERS.create(semantic.embedder) if semantic else None
@@ -54,7 +55,9 @@ class ResponseCache:
 
     def lookup(self, tenant: str, request: ChatCompletionRequest) -> CacheHit | None:
         ns = _namespace(tenant, request)
-        if self.config.exact and (hit := self._exact.get(_exact_key(ns, request))):
+        key = _exact_key(ns, request)
+        if self.config.exact and (hit := self._exact.get(key)):
+            self._exact.move_to_end(key)
             return CacheHit("exact", hit)
         if self._store is not None:
             found = self._store.search(ns, self._embedder.embed(request.prompt_text()))
@@ -65,6 +68,10 @@ class ResponseCache:
     def store(self, tenant: str, request: ChatCompletionRequest, answer: CachedAnswer) -> None:
         ns = _namespace(tenant, request)
         if self.config.exact:
-            self._exact[_exact_key(ns, request)] = answer
+            key = _exact_key(ns, request)
+            self._exact[key] = answer
+            self._exact.move_to_end(key)
+            if len(self._exact) > self.config.exact_max_entries:
+                self._exact.popitem(last=False)
         if self._store is not None:
             self._store.add(ns, self._embedder.embed(request.prompt_text()), asdict(answer))

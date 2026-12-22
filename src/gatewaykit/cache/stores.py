@@ -45,9 +45,6 @@ class MemoryStore:
             payloads.pop(0)
         self._vectors[namespace] = matrix
 
-    def __len__(self) -> int:
-        return sum(len(p) for p in self._payloads.values())
-
 
 @STORES.register("memory", MemoryParams)
 def memory(params: MemoryParams, **_) -> MemoryStore:

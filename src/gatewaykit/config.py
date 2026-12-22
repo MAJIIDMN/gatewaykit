@@ -55,6 +55,9 @@ class SemanticCacheConfig(_Strict):
 
 class CacheConfig(_Strict):
     exact: bool = True
+    exact_max_entries: int = Field(
+        10_000, ge=1, description="Across tenants; the least recently used entry drops first."
+    )
     semantic: SemanticCacheConfig | None = None
 
 
