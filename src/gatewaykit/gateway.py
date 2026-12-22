@@ -77,6 +77,40 @@ def _sse(payload: dict[str, Any] | str) -> str:
     return f"data: {payload if isinstance(payload, str) else json.dumps(payload)}\n\n"
 
 
+def _usage(record: UsageRecord) -> Usage:
+    return Usage(
+        prompt_tokens=record.prompt_tokens,
+        completion_tokens=record.completion_tokens,
+        total_tokens=record.prompt_tokens + record.completion_tokens,
+    )
+
+
+def _chunk(record: UsageRecord, model: str, **fields: Any) -> dict[str, Any]:
+    return {
+        "id": f"chatcmpl-{record.request_id[4:]}",
+        "object": "chat.completion.chunk",
+        "created": int(record.ts),
+        "model": model,
+        **fields,
+    }
+
+
+def _delta_event(
+    record: UsageRecord, model: str, delta: dict[str, Any], finish: str | None = None
+) -> str:
+    choice = {"index": 0, "delta": delta, "finish_reason": finish}
+    return _sse(_chunk(record, model, choices=[choice]))
+
+
+def _closing_events(request: ChatCompletionRequest, record: UsageRecord, model: str) -> list[str]:
+    options = (request.model_extra or {}).get("stream_options") or {}
+    events = []
+    if options.get("include_usage"):
+        usage = _usage(record).model_dump()
+        events.append(_sse(_chunk(record, model, choices=[], usage=usage)))
+    return [*events, _sse("[DONE]")]
+
+
 class Gateway:
     def __init__(
         self,
@@ -319,40 +353,14 @@ class Gateway:
                 ),
             )
 
-    def _chunk(self, record: UsageRecord, model: str, **fields: Any) -> dict[str, Any]:
-        return {
-            "id": f"chatcmpl-{record.request_id[4:]}",
-            "object": "chat.completion.chunk",
-            "created": int(record.ts),
-            "model": model,
-            **fields,
-        }
-
-    def _delta(
-        self, record: UsageRecord, model: str, delta: dict[str, Any], finish: str | None = None
-    ) -> str:
-        choice = {"index": 0, "delta": delta, "finish_reason": finish}
-        return _sse(self._chunk(record, model, choices=[choice]))
-
-    def _closing(self, request: ChatCompletionRequest, record: UsageRecord, model: str):
-        options = (request.model_extra or {}).get("stream_options") or {}
-        if options.get("include_usage"):
-            usage = Usage(
-                prompt_tokens=record.prompt_tokens,
-                completion_tokens=record.completion_tokens,
-                total_tokens=record.prompt_tokens + record.completion_tokens,
-            )
-            yield _sse(self._chunk(record, model, choices=[], usage=usage.model_dump()))
-        yield _sse("[DONE]")
-
     async def _cached_events(
         self, request: ChatCompletionRequest, record: UsageRecord, hit: CacheHit, started: float
     ) -> AsyncIterator[str]:
         model = hit.answer.model
         try:
-            yield self._delta(record, model, {"role": "assistant", "content": hit.answer.text})
-            yield self._delta(record, model, {}, "stop")
-            for event in self._closing(request, record, model):
+            yield _delta_event(record, model, {"role": "assistant", "content": hit.answer.text})
+            yield _delta_event(record, model, {}, "stop")
+            for event in _closing_events(request, record, model):
                 yield event
         finally:
             self._finish(record, started)
@@ -370,12 +378,12 @@ class Gateway:
         last = StreamDelta("")
         done = False
         try:
-            yield self._delta(record, model, {"role": "assistant", "content": ""})
+            yield _delta_event(record, model, {"role": "assistant", "content": ""})
             async for delta in outcome.deltas:
                 parts.append(delta.text)
                 last = delta
                 if delta.text:
-                    yield self._delta(record, model, {"content": delta.text})
+                    yield _delta_event(record, model, {"content": delta.text})
             text = "".join(parts)
             result = ProviderResult(
                 text,
@@ -383,8 +391,8 @@ class Gateway:
                 last.completion_tokens or estimate_tokens(text),
             )
             self._settle(request, tenant, record, model, outcome.target, result)
-            yield self._delta(record, model, {}, last.finish_reason or "stop")
-            for event in self._closing(request, record, model):
+            yield _delta_event(record, model, {}, last.finish_reason or "stop")
+            for event in _closing_events(request, record, model):
                 yield event
             done = True
         except Exception as e:
@@ -411,9 +419,5 @@ class Gateway:
                     message=ChatMessage(role="assistant", content=text), finish_reason=finish_reason
                 )
             ],
-            usage=Usage(
-                prompt_tokens=record.prompt_tokens,
-                completion_tokens=record.completion_tokens,
-                total_tokens=record.prompt_tokens + record.completion_tokens,
-            ),
+            usage=_usage(record),
         )
