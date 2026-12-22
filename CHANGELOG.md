@@ -5,6 +5,8 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-22
+
 ### Changed
 - The `sqlite` usage sink opens its file in WAL mode with `synchronous=NORMAL` (new param
   `synchronous`, default `NORMAL`). A commit per request with the old default fsync-ed every row
@@ -48,6 +50,7 @@ First release.
   `make router` and `make loadtest`.
 - Optional extras: `postgres`, `redis` and `embeddings`.
 
-[Unreleased]: https://github.com/MAJIIDMN/gatewaykit/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/MAJIIDMN/gatewaykit/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/MAJIIDMN/gatewaykit/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/MAJIIDMN/gatewaykit/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/MAJIIDMN/gatewaykit/releases/tag/v0.1.0
