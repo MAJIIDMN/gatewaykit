@@ -75,7 +75,7 @@ Fewer requests are answered with `cheap` down because the backup model costs mor
 `team-c` budget runs out sooner (those are 402s, not failures).
 
 `make loadtest` starts the gateway with zero-latency fakes on 127.0.0.1:18433 and sends 500 unique
-prompts, so every request takes the full path. The 1.92 ms figure is the same script with
+prompts, so every request takes the full path. The 1.92 ms figure is the same command with
 `--concurrency 1`; with 10 requests in flight on one worker the p95 mostly measures queueing.
 
 ## How it works
@@ -126,7 +126,7 @@ make test
 ```
 
 ```text
-119 passed, 2 skipped in 1.48s
+121 passed, 2 skipped in 3.40s
 ```
 
 The two skipped tests need a Postgres database or the `embeddings` extra.
@@ -318,8 +318,8 @@ time with `-o key.path=value`.
 configs/        toy, strong_only, router_nocache, classifier, loadtest, pricing
 docs/           architecture.md
 evals/traffic/  toy.jsonl (400 labelled requests) + README
-scripts/        make_traffic.py, loadtest.py
-src/gatewaykit/ core/ (schemas, stage protocols, registry), providers/, cache/,
+scripts/        make_traffic.py
+src/gatewaykit/ core/ (schemas, stage protocols, registry), providers/, cache/, loadtest.py,
                 routers.py, classifier.py, redaction.py, resilience.py, limits.py,
                 accounting.py, metrics.py, gateway.py, api.py, replay.py, report.py,
                 cli.py, config.py

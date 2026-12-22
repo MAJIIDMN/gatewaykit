@@ -119,6 +119,6 @@ with other semantic thresholds.
 the named fake providers failing every call. Availability excludes 402/429 rejections, which are
 limit decisions, not failures.
 
-`scripts/loadtest.py` (`make loadtest`) measures the HTTP side instead: it starts `gatewaykit
+`gatewaykit loadtest` (`make loadtest`, module `gatewaykit.loadtest`) measures the HTTP side instead: it starts `gatewaykit
 serve` with zero-latency fakes, sends unique prompts with httpx at a chosen concurrency and
 reports throughput and p50/p95/max latency.

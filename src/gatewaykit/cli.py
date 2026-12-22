@@ -141,6 +141,42 @@ def chaos(
     _write_report(out_dir, text, data)
 
 
+@app.command()
+def loadtest(
+    config: Annotated[
+        Path | None, typer.Option("--config", "-c", help="Start `gatewaykit serve` with it.")
+    ] = None,
+    url: Annotated[str | None, typer.Option(help="Base URL of a running gateway.")] = None,
+    port: Annotated[int, typer.Option(help="Port for the started gateway.")] = 18433,
+    n: Annotated[int, typer.Option("-n", help="Requests to send.")] = 500,
+    concurrency: Annotated[int, typer.Option(help="Requests in flight.")] = 10,
+    stream: Annotated[bool, typer.Option(help="Send stream=true requests.")] = False,
+    model: Annotated[str, typer.Option(help="Requested model.")] = "auto",
+    api_key: Annotated[str | None, typer.Option(help="Bearer key for the requests.")] = None,
+    out: Annotated[Path | None, typer.Option(help="Also write the result JSON here.")] = None,
+) -> None:
+    """HTTP latency of a gateway: unique prompts, so every request takes the full path."""
+    from gatewaykit.loadtest import measure
+
+    if (config is None) == (url is None):
+        raise typer.BadParameter("pass exactly one of --config, --url")
+    result = measure(
+        config=config,
+        url=url,
+        port=port,
+        n=n,
+        concurrency=concurrency,
+        stream=stream,
+        model=model,
+        api_key=api_key,
+    )
+    text = json.dumps(result, indent=2)
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text + "\n")
+    typer.echo(text)
+
+
 DataArg = Annotated[Path, typer.Argument(help="Labelled JSONL with `messages` and a label field.")]
 
 

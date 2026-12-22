@@ -41,7 +41,7 @@ router:           ## train the classifier router on TRAFFIC, score it on held-ou
 	$(RUN) gatewaykit router eval $(TRAFFIC)
 
 loadtest:         ## HTTP latency of the gateway itself: zero-latency fakes, 500 requests, 10 at a time
-	$(RUN) python scripts/loadtest.py -c configs/loadtest.yaml --port 18433 -n 500 --concurrency 10
+	$(RUN) gatewaykit loadtest -c configs/loadtest.yaml --port 18433 -n 500 --concurrency 10
 
 serve:            ## OpenAI-compatible API on 127.0.0.1:$(PORT)
 	$(RUN) gatewaykit serve -c $(CONFIG) --port $(PORT)

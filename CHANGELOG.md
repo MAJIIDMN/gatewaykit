@@ -5,6 +5,10 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## [Unreleased]
 
+### Changed
+- The HTTP load test moved from `scripts/loadtest.py` into the package as `gatewaykit.loadtest`
+  with a `gatewaykit loadtest` command, so projects that depend on gatewaykit can run it.
+
 ## [0.1.0] - 2026-12-22
 
 First release.
