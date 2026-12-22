@@ -5,6 +5,8 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-22
+
 ### Fixed
 - Replay counts a cache hit as false when it was stored for another `group` (question), even if
   the labelled answers match; lines without `group` still compare answers. The summary adds
@@ -56,7 +58,8 @@ First release.
   `make router` and `make loadtest`.
 - Optional extras: `postgres`, `redis` and `embeddings`.
 
-[Unreleased]: https://github.com/MAJIIDMN/gatewaykit/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/MAJIIDMN/gatewaykit/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/MAJIIDMN/gatewaykit/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/MAJIIDMN/gatewaykit/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/MAJIIDMN/gatewaykit/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/MAJIIDMN/gatewaykit/releases/tag/v0.1.0
