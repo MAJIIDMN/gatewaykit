@@ -5,6 +5,8 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-22
+
 ### Added
 - `gatewaykit router train` takes `--epochs`, `--learning-rate`, `--l2` and `--dim`, and records
   them in the model file. The defaults under-fit larger or noisier label sets.
@@ -41,5 +43,6 @@ First release.
   `make router` and `make loadtest`.
 - Optional extras: `postgres`, `redis` and `embeddings`.
 
-[Unreleased]: https://github.com/MAJIIDMN/gatewaykit/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/MAJIIDMN/gatewaykit/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/MAJIIDMN/gatewaykit/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/MAJIIDMN/gatewaykit/releases/tag/v0.1.0
