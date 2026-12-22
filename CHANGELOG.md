@@ -5,6 +5,10 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## [Unreleased]
 
+### Added
+- `gatewaykit router train` takes `--epochs`, `--learning-rate`, `--l2` and `--dim`, and records
+  them in the model file. The defaults under-fit larger or noisier label sets.
+
 ### Changed
 - The HTTP load test moved from `scripts/loadtest.py` into the package as `gatewaykit.loadtest`
   with a `gatewaykit loadtest` command, so projects that depend on gatewaykit can run it.

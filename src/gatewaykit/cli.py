@@ -190,6 +190,10 @@ def router_train(
     positive: Annotated[str, typer.Option(help="Label value that should go to `strong`.")] = "hard",
     test_share: Annotated[float, typer.Option(help="Share of groups held out for testing.")] = 0.3,
     seed: Annotated[int, typer.Option(help="Seed of the group split.")] = 0,
+    epochs: Annotated[int, typer.Option(help="Full-batch gradient steps.")] = 300,
+    learning_rate: Annotated[float, typer.Option(help="Gradient step size.")] = 0.5,
+    l2: Annotated[float, typer.Option(help="L2 penalty on the weights.")] = 1e-3,
+    dim: Annotated[int, typer.Option(help="Hashed feature dimensions.")] = 1024,
 ) -> None:
     """Train on the train split of DATA and report accuracy on the held-out groups."""
     from gatewaykit import report
@@ -200,7 +204,17 @@ def router_train(
     if not test_part:
         raise typer.BadParameter("the split left no test lines; raise --test-share")
     meta = {"data": str(data), "test_share": test_share, "seed": seed}
-    model = train(train_part, label_field=label_field, positive=positive, meta=meta)
+    meta |= {"epochs": epochs, "learning_rate": learning_rate, "l2": l2}
+    model = train(
+        train_part,
+        label_field=label_field,
+        positive=positive,
+        dim=dim,
+        epochs=epochs,
+        learning_rate=learning_rate,
+        l2=l2,
+        meta=meta,
+    )
     model.save(out)
     metrics = evaluate(model, test_part)
     typer.echo(report.router_table([("test", metrics)]), nl=False)
