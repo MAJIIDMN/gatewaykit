@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from gatewaykit.core.registry import PROVIDERS
 from gatewaykit.core.schemas import (
+    CHARS_PER_TOKEN,
     ChatCompletionRequest,
     ProviderError,
     ProviderResult,
@@ -59,7 +60,11 @@ class FakeProvider:
             raise ProviderError(f"fake provider for {model} is unavailable", status=503)
         prompt = request.prompt_text()
         text = self._answer(request, model, prompt)
-        return ProviderResult(text, estimate_tokens(prompt), estimate_tokens(text))
+        finish_reason = "stop"
+        if request.max_tokens is not None and estimate_tokens(text) > request.max_tokens:
+            text = text[: request.max_tokens * CHARS_PER_TOKEN]
+            finish_reason = "length"
+        return ProviderResult(text, estimate_tokens(prompt), estimate_tokens(text), finish_reason)
 
     async def stream(
         self, request: ChatCompletionRequest, model: str

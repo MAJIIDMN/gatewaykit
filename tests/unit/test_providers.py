@@ -21,6 +21,15 @@ def test_fake_modes():
     assert (result.text, result.prompt_tokens, result.completion_tokens) == ("yes", 2, 1)
 
 
+def test_fake_cuts_the_answer_at_max_tokens():
+    echo = PROVIDERS.create({"impl": "fake", "mode": "echo"})
+    request = chat("abcdefghij").model_copy(update={"max_tokens": 2})
+    result = run(echo.complete(request, "m"))
+    assert (result.text, result.completion_tokens) == ("abcdefgh", 2)
+    assert result.finish_reason == "length"
+    assert run(echo.complete(chat("abcdefghij"), "m")).finish_reason == "stop"
+
+
 def test_fake_oracle_follows_solve_rate():
     strong = PROVIDERS.create({"impl": "fake", "mode": "oracle", "solve_rate": {"hard": 1.0}})
     weak = PROVIDERS.create({"impl": "fake", "mode": "oracle", "solve_rate": {"hard": 0.0}})

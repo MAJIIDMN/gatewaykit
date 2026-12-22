@@ -10,6 +10,10 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
   keep rate limits in a store that several gateway processes share. A clock that steps back no
   longer drains a bucket.
 
+### Fixed
+- The `fake` provider honours `max_tokens`: it cuts the answer at that many estimated tokens and
+  reports `finish_reason: "length"`, as real providers do.
+
 ## [0.1.3] - 2026-12-22
 
 ### Fixed

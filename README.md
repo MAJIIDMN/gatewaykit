@@ -126,7 +126,7 @@ make test
 ```
 
 ```text
-124 passed, 2 skipped in 4.09s
+127 passed, 2 skipped in 2.43s
 ```
 
 The two skipped tests need a Postgres database or the `embeddings` extra.

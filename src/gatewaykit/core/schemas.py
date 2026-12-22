@@ -150,6 +150,9 @@ class UsageRecord:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+CHARS_PER_TOKEN = 4
+
+
 def estimate_tokens(text: str) -> int:
     """About 4 characters per token, the usual rule of thumb for English with BPE tokenizers."""
-    return max(1, math.ceil(len(text) / 4)) if text else 0
+    return max(1, math.ceil(len(text) / CHARS_PER_TOKEN)) if text else 0
