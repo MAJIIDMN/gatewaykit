@@ -35,6 +35,24 @@ def test_token_bucket_refills_over_time():
     assert bucket.level() == 60, "capped at capacity"
 
 
+def test_token_bucket_resumes_from_stored_state():
+    clock = Clock()
+    bucket = TokenBucket(60, clock)
+    bucket.take(50)
+    level, at = bucket.state()
+    clock.now = 20
+    restored = TokenBucket(60, clock, level=level, at=at)
+    assert restored.level() == pytest.approx(30), "10 left plus 20 s of refill"
+    assert TokenBucket(5, clock, level=level, at=at).level() == 5, "a lower limit caps it"
+
+
+def test_token_bucket_ignores_a_clock_that_steps_back():
+    clock = Clock()
+    clock.now = 100
+    bucket = TokenBucket(60, clock, level=10, at=130)
+    assert bucket.level() == 10
+
+
 def test_auth_rejects_missing_and_unknown_keys():
     lim = limiter()
     assert lim.authenticate("demo-a").name == "team-a"

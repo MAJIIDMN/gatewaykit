@@ -14,18 +14,29 @@ Clock = Callable[[], float]
 
 
 class TokenBucket:
-    """`per_min` capacity, refilled continuously. Charges after the fact may push it below zero."""
+    """`per_min` capacity, refilled continuously. Charges after the fact may push it below zero.
 
-    def __init__(self, per_min: float, clock: Clock):
+    `level` and `at` resume a bucket saved with `state()`; use a clock that means the same thing in
+    every process that shares it, such as `time.time`.
+    """
+
+    def __init__(
+        self, per_min: float, clock: Clock, *, level: float | None = None, at: float | None = None
+    ):
         self.capacity = per_min
         self.rate = per_min / 60.0
         self._clock = clock
-        self._level = per_min
-        self._at = clock()
+        self._level = per_min if level is None else level
+        self._at = clock() if at is None else at
+
+    def state(self) -> tuple[float, float]:
+        """(level, clock time of that level), for storing the bucket outside this process."""
+        return self._level, self._at
 
     def level(self) -> float:
         now = self._clock()
-        self._level = min(self.capacity, self._level + (now - self._at) * self.rate)
+        # max(): a wall clock can step back, which must not drain the bucket.
+        self._level = min(self.capacity, self._level + max(0.0, now - self._at) * self.rate)
         self._at = now
         return self._level
 

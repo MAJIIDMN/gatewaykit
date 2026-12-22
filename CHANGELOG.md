@@ -5,6 +5,11 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## [Unreleased]
 
+### Added
+- `TokenBucket` can be saved with `state()` and resumed with `level=` and `at=`, so a project can
+  keep rate limits in a store that several gateway processes share. A clock that steps back no
+  longer drains a bucket.
+
 ## [0.1.3] - 2026-12-22
 
 ### Fixed
