@@ -126,7 +126,7 @@ make test
 ```
 
 ```text
-121 passed, 2 skipped in 3.40s
+123 passed, 2 skipped in 2.50s
 ```
 
 The two skipped tests need a Postgres database or the `embeddings` extra.
@@ -303,7 +303,7 @@ time with `-o key.path=value`.
 | `cache` | `exact: bool`, `exact_max_entries`, `semantic: {threshold, embedder, store}` or `null` |
 | `limits` | `require_key`, `keys: [{tenant, key or key_env, requests_per_min, tokens_per_min, budget_usd}]` |
 | `pricing` | path to a pricing YAML (`as_of`, USD per million tokens per upstream model) or the same inline |
-| `usage` | usage sink stage, e.g. `{impl: sqlite, path: runs/usage.sqlite}` |
+| `usage` | usage sink stage, e.g. `{impl: sqlite, path: runs/usage.sqlite}` (WAL, `synchronous: NORMAL` by default) |
 
 ## Data
 

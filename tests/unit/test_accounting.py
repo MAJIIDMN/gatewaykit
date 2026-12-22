@@ -80,6 +80,16 @@ def test_sqlite_sink_keeps_records_across_restarts(tmp_path):
     assert again.totals("a").requests == 2
 
 
+def test_sqlite_sink_uses_wal_and_the_configured_sync_mode(tmp_path):
+    sink = USAGE_SINKS.create({"impl": "sqlite", "path": str(tmp_path / "u.sqlite")})
+    assert sink._execute("PRAGMA journal_mode") == [("wal",)]
+    assert sink._execute("PRAGMA synchronous") == [(1,)]  # NORMAL
+    full = USAGE_SINKS.create(
+        {"impl": "sqlite", "path": str(tmp_path / "f.sqlite"), "synchronous": "FULL"}
+    )
+    assert full._execute("PRAGMA synchronous") == [(2,)]
+
+
 def test_postgres_sink_explains_the_missing_extra(monkeypatch):
     monkeypatch.setitem(sys.modules, "psycopg", None)
     monkeypatch.setenv("GK_TEST_DSN", "postgresql://localhost/none")

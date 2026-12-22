@@ -8,7 +8,7 @@ import sqlite3
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -183,6 +183,11 @@ class SqliteParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     path: str = "runs/usage.sqlite"
+    synchronous: Literal["FULL", "NORMAL", "OFF"] = Field(
+        "NORMAL",
+        description="SQLite synchronous mode, with a WAL journal. NORMAL skips the fsync on each "
+        "commit; a power cut can lose the last records but not corrupt the file. FULL syncs every row.",
+    )
 
 
 @USAGE_SINKS.register("none", NoParams)
@@ -207,7 +212,10 @@ def jsonl(params: JsonlParams, **_) -> JsonlSink:
 def sqlite(params: SqliteParams, **_) -> SqlSink:
     """One row per request in a SQLite file; survives restarts and answers per-tenant totals."""
     Path(params.path).parent.mkdir(parents=True, exist_ok=True)
-    return SqlSink(sqlite3.connect(params.path, check_same_thread=False))
+    connection = sqlite3.connect(params.path, check_same_thread=False)
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute(f"PRAGMA synchronous={params.synchronous}")
+    return SqlSink(connection)
 
 
 @USAGE_SINKS.register("postgres", PostgresParams)

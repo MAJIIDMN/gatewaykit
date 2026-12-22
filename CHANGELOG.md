@@ -5,6 +5,11 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## [Unreleased]
 
+### Changed
+- The `sqlite` usage sink opens its file in WAL mode with `synchronous=NORMAL` (new param
+  `synchronous`, default `NORMAL`). A commit per request with the old default fsync-ed every row
+  and added about 9 ms to each request on a small VPS. Set `synchronous: FULL` for the old behaviour.
+
 ## [0.1.1] - 2026-12-22
 
 ### Added
