@@ -119,7 +119,7 @@ Details, including error codes, budgets across restarts and the replay clock:
 You need Python 3.11+, [uv](https://docs.astral.sh/uv/) and make.
 
 ```bash
-git clone git@github.com:MAJIIDMN/gatewaykit.git
+git clone https://github.com/MAJIIDMN/gatewaykit.git
 cd gatewaykit
 make setup
 make test
