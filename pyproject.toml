@@ -1,6 +1,6 @@
 [project]
 name = "gatewaykit"
-version = "0.1.3"
+version = "0.1.4"
 description = "Self-hostable LLM gateway kit: OpenAI-compatible endpoint, routing, retries, circuit breaker, fallback, exact and semantic cache, per-key limits and budgets, and cost accounting."
 readme = "README.md"
 license = "MIT"
