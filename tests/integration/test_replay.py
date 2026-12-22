@@ -81,6 +81,19 @@ def test_loose_threshold_produces_counted_false_hits():
     assert rows[1].cache == "semantic" and rows[1].false_hit and not rows[1].correct
 
 
+def test_a_hit_from_another_group_is_false_even_with_the_same_answer():
+    cfg = load_config(TOY)
+    cfg.cache.semantic.threshold = 0.5
+    first = {**line(0, "Which option is right? Pick A, B, C or D: lions", "B"), "group": "q1"}
+    second = {**line(1, "Which option is right? Pick A, B, C or D: tigers", "B"), "group": "q2"}
+    same = {**line(2, "Which option is right? Pick A, B, C or D: lions!", "B"), "group": "q1"}
+    rows, _ = replay(cfg, [first, second, same])
+    assert rows[1].cache == "semantic" and rows[1].false_hit
+    assert rows[2].cache == "semantic" and not rows[2].false_hit
+    summary = summarize(rows)
+    assert summary["semantic_false_hit_rate"] == pytest.approx(0.5)
+
+
 def test_budget_stops_a_tenant_during_replay():
     traffic = [
         line(i, f"{HARD} Variant {i}.", f"e{i}", "hard", key="demo-key-team-c") for i in range(30)

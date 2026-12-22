@@ -111,7 +111,7 @@ share and seed, and `router eval` rebuilds the same split and reports the held-o
 
 `gatewaykit replay TRAFFIC -c A -c B ...` runs each config over the traffic with usage kept in
 memory and reports cost (and cost relative to the first config), quality proxy, cache hits and
-false hits (a hit whose stored label differs from the request's label), the share of upstream
+false hits (a hit stored for another `group`, or with another label when lines have no group), the share of upstream
 calls sent to the strong model, and in-process latency. `--thresholds` re-runs the last config
 with other semantic thresholds.
 

@@ -52,11 +52,11 @@ hard prompts are long; real traffic is harder to separate.
 The threshold sweep (`make eval`, second table) is the reason the default threshold is 0.9:
 
 ```text
-| threshold | hit rate | exact | semantic | false hits | false-hit rate | quality proxy |
-|-----------|----------|-------|----------|------------|----------------|---------------|
-| 0.75      | 82.8%    | 133   | 198      | 157        | 47.4%          | 58.2%         |
-| 0.85      | 61.4%    | 219   | 23       | 0          | 0.0%           | 94.4%         |
-| 0.95      | 59.1%    | 233   | 0        | 0          | 0.0%           | 93.4%         |
+| threshold | hit rate | exact | semantic | false hits | false-hit rate | of semantic hits | quality proxy |
+|-----------|----------|-------|----------|------------|----------------|------------------|---------------|
+| 0.75      | 82.8%    | 133   | 198      | 157        | 47.4%          | 79.3%            | 58.2%         |
+| 0.85      | 61.4%    | 219   | 23       | 0          | 0.0%           | 0.0%             | 94.4%         |
+| 0.95      | 59.1%    | 233   | 0        | 0          | 0.0%           | 0.0%             | 93.4%         |
 ```
 
 At 0.75 the hashing embedder treats "What is the capital of France?" and "What is the capital of
@@ -126,7 +126,7 @@ make test
 ```
 
 ```text
-123 passed, 2 skipped in 2.50s
+124 passed, 2 skipped in 4.09s
 ```
 
 The two skipped tests need a Postgres database or the `embeddings` extra.

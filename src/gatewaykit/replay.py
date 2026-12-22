@@ -75,10 +75,13 @@ async def _replay(
     rows = []
     for line in traffic:
         clock.now = float(line.get("t", clock.now))
+        meta = {"expected": line["expected"], "difficulty": line["difficulty"]}
+        if "group" in line:
+            meta["group"] = line["group"]
         request = ChatCompletionRequest(
             model=line.get("model", config.router_alias),
             messages=line["messages"],
-            metadata={"expected": line["expected"], "difficulty": line["difficulty"]},
+            metadata=meta,
         )
         row = Row(id=line["id"], status=200, difficulty=line["difficulty"])
         try:
@@ -89,12 +92,24 @@ async def _replay(
             rec = result.record
             row.model, row.provider, row.cache = rec.model, rec.provider, rec.cache
             row.correct = result.response.text == line["expected"]
-            hit = result.cache_hit
-            row.false_hit = bool(hit and hit.answer.meta.get("expected") != line["expected"])
+            row.false_hit = _false_hit(result.cache_hit, line)
             row.fallback, row.attempts = rec.fallback_used, rec.attempts
             row.cost_usd, row.latency_ms = rec.cost_usd, rec.latency_ms
         rows.append(row)
     return rows, gateway
+
+
+def _false_hit(hit: Any, line: dict[str, Any]) -> bool:
+    """A hit served from another question is false even when the answers happen to match.
+
+    Lines without `group` fall back to comparing the labelled answers.
+    """
+    if not hit:
+        return False
+    stored = hit.answer.meta
+    if "group" in line and "group" in stored:
+        return stored["group"] != line["group"]
+    return stored.get("expected") != line["expected"]
 
 
 def replay(
@@ -131,6 +146,11 @@ def summarize(rows: list[Row], strong_models: set[str] | None = None) -> dict[st
         "semantic_hits": sum(r.cache == "semantic" for r in hits),
         "false_hits": sum(r.false_hit for r in hits),
         "false_hit_rate": sum(r.false_hit for r in hits) / len(hits) if hits else 0.0,
+        "semantic_false_hit_rate": (
+            sum(r.false_hit for r in hits if r.cache == "semantic") / len(semantic)
+            if (semantic := [r for r in hits if r.cache == "semantic"])
+            else 0.0
+        ),
         "strong_share": (
             sum(r.model in strong_models for r in upstream) / len(upstream)
             if upstream and strong_models

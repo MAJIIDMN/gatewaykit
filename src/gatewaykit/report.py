@@ -49,6 +49,7 @@ def threshold_table(results: list[tuple[float, dict[str, Any]]]) -> str:
             str(s["semantic_hits"]),
             str(s["false_hits"]),
             _pct(s["false_hit_rate"]),
+            _pct(s.get("semantic_false_hit_rate")),
             _pct(s["quality"]),
         ]
         for t, s in results
@@ -60,6 +61,7 @@ def threshold_table(results: list[tuple[float, dict[str, Any]]]) -> str:
         "semantic",
         "false hits",
         "false-hit rate",
+        "of semantic hits",
         "quality proxy",
     ]
     return _table(header, rows)

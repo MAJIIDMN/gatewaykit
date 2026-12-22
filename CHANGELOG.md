@@ -5,6 +5,12 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## [Unreleased]
 
+### Fixed
+- Replay counts a cache hit as false when it was stored for another `group` (question), even if
+  the labelled answers match; lines without `group` still compare answers. The summary adds
+  `semantic_false_hit_rate` and the threshold table shows it as "of semantic hits", since exact
+  hits cannot be false and diluted the old rate.
+
 ## [0.1.2] - 2026-12-22
 
 ### Changed
