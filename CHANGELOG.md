@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+The format follows Keep a Changelog, and this project adheres to Semantic Versioning.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-22
+
+First release.
+
+### Added
+- OpenAI-compatible API: `POST /v1/chat/completions` (JSON and server-sent events with
+  `stream_options.include_usage`), `GET /v1/models`, `GET /v1/usage`, `GET /metrics`
+  (Prometheus text) and `GET /healthz`.
+- Stages picked by name in YAML, with a registry per kind and `plugins:` for your own:
+  - providers: `fake` (offline echo, fixed or oracle answers with latency and failure knobs),
+    `openai_compat` (OpenAI, vLLM, Ollama, LiteLLM) and `anthropic` (Messages API);
+  - routers: `static`, `rules` (prompt length and keywords) and `classifier` (logistic
+    regression on hashed features);
+  - cache embedders `hashing` and `sentence_transformers`, stores `memory` and `redis`;
+  - usage sinks `jsonl`, `sqlite`, `postgres`, `memory` and `none`;
+  - redactor `regex` for emails, card numbers, IPv4 addresses, phone numbers and custom patterns.
+- Resilience: retries with full-jitter backoff, a circuit breaker per provider, an ordered
+  fallback chain and timeouts. Streams fall back only before their first chunk.
+- Exact and semantic response cache, namespaced by tenant and requested model.
+- Per-key auth, request and token rate limits, and USD budgets that survive a restart by summing
+  spend from the usage log.
+- Cost per request from a dated pricing file, one usage record per request, and a JSON access
+  log line per request.
+- CLI: `gatewaykit serve`, `replay`, `chaos`, `router train`, `router eval` and `stages`.
+- Offline demo: a seeded generator for 400 labelled toy requests, and `make eval`, `make chaos`,
+  `make router` and `make loadtest`.
+- Optional extras: `postgres`, `redis` and `embeddings`.
+
+[Unreleased]: https://github.com/MAJIIDMN/gatewaykit/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/MAJIIDMN/gatewaykit/releases/tag/v0.1.0
